@@ -54,9 +54,16 @@ class InMemoryAuthRedis {
     expected: string,
   ): Promise<'matched' | 'mismatch' | 'missing'> {
     const stored = await this.get(key);
-    await this.del(key);
     if (!stored) return 'missing';
-    return stored === expected ? 'matched' : 'mismatch';
+    const [code, previousFailures] = stored.split(':');
+    if (code === expected) {
+      await this.del(key);
+      return 'matched';
+    }
+    const failures = Number(previousFailures || 0) + 1;
+    if (failures >= 5) await this.del(key);
+    else this.values.set(key, `${code}:${failures}`);
+    return 'mismatch';
   }
 
   private removeIfExpired(key: string): void {
@@ -256,14 +263,25 @@ describe('AuthService login and registration', () => {
     );
   });
 
-  it('invalidates a stored code after a failed login attempt', async () => {
+  it('allows a correct code after an incorrect attempt, and consumes it once', async () => {
     const store = createService(createUser());
     await store.redis.set('auth:code:login:user@example.com', '123456', 300);
 
     await expect(store.service.login('user@example.com', '654321')).rejects.toThrow(
       new UnauthorizedException('验证码错误或已过期'),
     );
-    await expect(store.redis.get('auth:code:login:user@example.com')).resolves.toBeNull();
+    await expect(store.redis.get('auth:code:login:user@example.com')).resolves.toBe('123456:1');
+    await expect(store.service.login('user@example.com', '123456')).resolves.toMatchObject({ accessToken: 'jwt-token' });
+    await expect(store.service.login('user@example.com', '123456')).rejects.toThrow('验证码错误或已过期');
+  });
+
+  it('invalidates a code after five wrong attempts', async () => {
+    const store = createService(createUser());
+    await store.redis.set('auth:code:login:user@example.com', '123456', 300);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await expect(store.service.login('user@example.com', '654321')).rejects.toThrow('验证码错误或已过期');
+    }
+    await expect(store.service.login('user@example.com', '123456')).rejects.toThrow('验证码错误或已过期');
   });
 
   it('does not auto-create a user when a login code is presented', async () => {

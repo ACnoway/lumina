@@ -150,8 +150,8 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * 原子校验并消费验证码。
-   * 返回 1 表示匹配并删除，-1 表示验证码存在但不匹配，0 表示不存在或已过期。
+   * 原子校验验证码：正确时一次性消费，连续五次错误后失效。
+   * 错误次数保存在同一 key 中并保留原 TTL；兼容已有的纯验证码值。
    */
   async consumeVerificationCode(
     key: string,
@@ -164,11 +164,23 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
           return 0
         end
 
-        redis.call('del', KEYS[1])
-        if stored == ARGV[1] then
+        local code, failures = string.match(stored, '^(%d+):(%d+)$')
+        if not code then
+          code = stored
+          failures = 0
+        else
+          failures = tonumber(failures)
+        end
+        if code == ARGV[1] then
+          redis.call('del', KEYS[1])
           return 1
         end
-
+        failures = failures + 1
+        if failures >= 5 then
+          redis.call('del', KEYS[1])
+        else
+          redis.call('set', KEYS[1], code .. ':' .. failures, 'KEEPTTL')
+        end
         return -1
       `,
       { keys: [key], arguments: [expected] },
