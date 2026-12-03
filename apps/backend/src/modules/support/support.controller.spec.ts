@@ -56,10 +56,15 @@ describe('support SSE connection limits', () => {
 
   it('holds a slot until a disconnected pending subscription has actually closed', async () => {
     let finishSubscription!: (value: () => Promise<void>) => void;
-    support.subscribe.mockImplementationOnce(() => new Promise((resolve) => { finishSubscription = resolve; }));
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    support.subscribe.mockImplementationOnce(() => {
+      markStarted();
+      return new Promise((resolve) => { finishSubscription = resolve; });
+    });
     const pending = connection();
     const opening = controller.conversationEvents(user, pending.request, pending.response);
-    await Promise.resolve();
+    await started;
     pending.response.emit('close');
     const active = [connection(), connection()];
     for (const stream of active) await controller.conversationEvents(user, stream.request, stream.response);
