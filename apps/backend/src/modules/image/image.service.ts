@@ -37,6 +37,22 @@ const MAX_IMAGE_ATTEMPTS = 3;
 const MAX_IMAGE_RETRIES = 3;
 const MIN_IMAGE_CHARGE = 0.01;
 const UPSTREAM_IDEMPOTENCY_HEADER = 'Idempotency-Key';
+const MAX_GENERATED_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_IMAGE_BASE64_LENGTH = Math.ceil(MAX_GENERATED_IMAGE_BYTES / 3) * 4;
+const MAX_IMAGE_JSON_BYTES = MAX_IMAGE_BASE64_LENGTH + 1024 * 1024;
+const IMAGE_CONTENT_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
+function assertImageContentType(contentType: unknown): void {
+  const type = typeof contentType === 'string' ? contentType.split(';', 1)[0].trim().toLowerCase() : '';
+  if (!IMAGE_CONTENT_TYPES.has(type)) throw new Error('上游返回的图片类型不受支持');
+}
+
+function assertImageBuffer(buffer: Buffer): Buffer {
+  if (buffer.length === 0 || buffer.length > MAX_GENERATED_IMAGE_BYTES) {
+    throw new Error('上游图片为空或超过 20 MiB');
+  }
+  return buffer;
+}
 
 interface ImageTaskParameters {
   aspectRatio?: string;
@@ -949,6 +965,7 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
           [UPSTREAM_IDEMPOTENCY_HEADER]: idempotencyKey,
         },
         timeout,
+        maxContentLength: MAX_IMAGE_JSON_BYTES,
       },
     );
 
@@ -962,18 +979,26 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
       const imgResponse = await axios.get(imageData.url, {
         responseType: 'arraybuffer',
         timeout,
+        maxContentLength: MAX_GENERATED_IMAGE_BYTES,
       });
+      assertImageContentType(imgResponse.headers['content-type']);
       return {
         imageUrl: imageData.url,
-        imageBuffer: Buffer.from(imgResponse.data),
+        imageBuffer: assertImageBuffer(Buffer.from(imgResponse.data)),
       };
     }
 
     // 如果返回 base64
     if (imageData.b64_json) {
+      if (typeof imageData.b64_json !== 'string' ||
+          imageData.b64_json.length > MAX_IMAGE_BASE64_LENGTH ||
+          imageData.b64_json.length % 4 !== 0 ||
+          !/^[A-Za-z0-9+/]*={0,2}$/.test(imageData.b64_json)) {
+        throw new Error('上游 Base64 图片格式不合法或超过 20 MiB');
+      }
       return {
         imageUrl: '', // 没有 URL，使用对象存储的预签名地址
-        imageBuffer: Buffer.from(imageData.b64_json, 'base64'),
+        imageBuffer: assertImageBuffer(Buffer.from(imageData.b64_json, 'base64')),
       };
     }
 
@@ -1024,12 +1049,15 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
         },
         timeout,
         responseType: 'arraybuffer',
+        maxContentLength: MAX_GENERATED_IMAGE_BYTES,
       },
     );
 
+    assertImageContentType(response.headers['content-type']);
+
     return {
       imageUrl: '',
-      imageBuffer: Buffer.from(response.data),
+      imageBuffer: assertImageBuffer(Buffer.from(response.data)),
     };
   }
 

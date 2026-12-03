@@ -64,6 +64,12 @@
 - 本地静态验证：backend TypeScript `--noEmit`、改动的认证测试和 Redis 文件 ESLint（无错误）及 `git diff --check` 通过。
 - 远端验证：`lch:/root/lumina` 的 `c85e7d2` 上使用临时隔离 Redis 容器运行认证服务及 Redis 并发集成测试，2 套 22 项通过；验证了错误次数、TTL 保留、新码重置及并发一次性消费。测试后容器自动清理；未运行全量测试、构建或部署。
 
+## 第八阶段：生图响应大小限制（2026 年 12 月 3 日）
+
+- 生图上游 JSON 响应限制为 Base64 形式的 20 MiB 图片加 1 MiB 额外数据；下载及 Stability 二进制响应限制为 20 MiB，URL 和 Stability 响应仅接受声明为 PNG、JPEG 或 WebP 的内容类型。Base64 解码前校验格式及长度，解码后也检查大小和非空。
+- 此阶段尚未限制下载 URL 的目标主机或重定向，也未防范 DNS 重绑定；因此恶意上游仍可造成 SSRF，必须在上游受信且网络隔离的条件下使用，完整 SSRF 防护仍待实现。内容类型只校验声明，未验证图片文件内容。
+- 本地静态验证：backend TypeScript `--noEmit`、生图服务及测试文件 ESLint（无错误）和 `git diff --check` 通过。
+
 ## 严重
 
 ### 生产部署接受公开的默认凭据和配置加密密钥

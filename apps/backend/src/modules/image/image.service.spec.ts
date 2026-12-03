@@ -8,6 +8,8 @@ import { ImageQueueService } from './image-queue.service';
 import { ImageService } from './image.service';
 import { SettingsService } from '../settings/settings.service';
 import axios from 'axios';
+import { createServer } from 'http';
+import { AddressInfo } from 'net';
 
 const imageModel = {
   id: 'model-1',
@@ -507,7 +509,7 @@ describe('ImageService durable queue integration', () => {
     const axiosPost = jest
       .spyOn(axios, 'post')
       .mockResolvedValueOnce(imageResponse as any)
-      .mockResolvedValueOnce({ data: Buffer.from('image') } as any);
+      .mockResolvedValueOnce({ data: Buffer.from('image'), headers: { 'content-type': 'image/png' } } as any);
 
     await (service as any).callOpenAIImage(
       { apiKey: 'openai-key', baseUrl: 'https://openai.test/v1' },
@@ -530,6 +532,7 @@ describe('ImageService durable queue integration', () => {
       'https://openai.test/v1/images/generations',
       expect.objectContaining({ model: 'openai-image' }),
       expect.objectContaining({
+        maxContentLength: expect.any(Number),
         headers: expect.objectContaining({
           'Idempotency-Key': 'image:task-1',
         }),
@@ -540,12 +543,74 @@ describe('ImageService durable queue integration', () => {
       'https://stability.test/v2beta/stable-image/generate/stable-image',
       expect.any(FormData),
       expect.objectContaining({
+        maxContentLength: 20 * 1024 * 1024,
         headers: expect.objectContaining({
           'Idempotency-Key': 'image:task-1',
         }),
       }),
     );
+    axiosPost.mockRestore();
   });
+
+  it('rejects oversized and malformed base64 images before decoding', async () => {
+    const { service } = createService();
+    const post = jest.spyOn(axios, 'post')
+      .mockResolvedValueOnce({ data: { data: [{ b64_json: 'A'.repeat(Math.ceil(20 * 1024 * 1024 / 3) * 4 + 4) }] } } as any)
+      .mockResolvedValueOnce({ data: { data: [{ b64_json: '%%%%' }] } } as any);
+    const invoke = () => (service as any).callOpenAIImage(
+      { apiKey: 'key', baseUrl: 'https://openai.test/v1' }, 'model', 'prompt',
+      { width: 1024, height: 1024 }, 'key',
+    );
+    try {
+      await expect(invoke()).rejects.toThrow('Base64 图片格式不合法或超过 20 MiB');
+      await expect(invoke()).rejects.toThrow('Base64 图片格式不合法或超过 20 MiB');
+    } finally {
+      post.mockRestore();
+    }
+  });
+
+  it('limits downloaded images and rejects a non-image content type', async () => {
+    const { service } = createService();
+    const post = jest.spyOn(axios, 'post').mockResolvedValue({ data: { data: [{ url: 'https://example.test/image' }] } } as any);
+    const get = jest.spyOn(axios, 'get').mockResolvedValue({
+      data: Buffer.from('not an image'), headers: { 'content-type': 'text/html' },
+    } as any);
+    try {
+      await expect((service as any).callOpenAIImage(
+        { apiKey: 'key' }, 'model', 'prompt', { width: 1024, height: 1024 }, 'key',
+      )).rejects.toThrow('图片类型不受支持');
+      expect(get).toHaveBeenCalledWith('https://example.test/image', expect.objectContaining({
+        maxContentLength: 20 * 1024 * 1024,
+      }));
+    } finally {
+      post.mockRestore();
+      get.mockRestore();
+    }
+  });
+
+  it('aborts a real image download that exceeds the byte limit', async () => {
+    const { service } = createService();
+    const server = createServer((request, response) => {
+      if (request.method === 'POST') {
+        const address = server.address() as AddressInfo;
+        response.setHeader('Content-Type', 'application/json');
+        response.end(JSON.stringify({ data: [{ url: `http://127.0.0.1:${address.port}/image` }] }));
+      } else {
+        response.setHeader('Content-Type', 'image/png');
+        response.end(Buffer.alloc(20 * 1024 * 1024 + 1));
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address() as AddressInfo;
+      await expect((service as any).callOpenAIImage(
+        { apiKey: 'key', baseUrl: `http://127.0.0.1:${address.port}` },
+        'model', 'prompt', { width: 1024, height: 1024 }, 'key',
+      )).rejects.toThrow('maxContentLength');
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  }, 20000);
 
   it('settles each successful image separately and only charges completed images', async () => {
     const { service, prisma, wallet, providers, imageRecords, queue } = createService();
