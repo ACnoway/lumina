@@ -314,9 +314,9 @@ describe('PaymentService', () => {
     expect(prisma.paymentOrder.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({
         id: order.id,
-        status: { in: [PaymentOrderStatus.CREATED, PaymentOrderStatus.PENDING, PaymentOrderStatus.EXPIRED] },
+        status: { in: [PaymentOrderStatus.CREATED, PaymentOrderStatus.PENDING] },
         paidAt: null,
-        OR: [{ expireAt: null }, { expireAt: { gte: expect.any(Date) } }],
+        expireAt: { lte: expect.any(Date) },
       }),
       data: { status: PaymentOrderStatus.EXPIRED },
     }));
