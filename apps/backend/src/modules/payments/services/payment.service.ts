@@ -22,6 +22,7 @@ import {
   PaymentOrderDto,
 } from '@lumina/shared';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { RedisService } from '../../../redis/redis.service';
 import { WalletService } from '../../wallet/wallet.service';
 import { SettingsService } from '../../settings/settings.service';
 import { PaymentChannelService } from './payment-channel.service';
@@ -54,6 +55,7 @@ export class PaymentService {
     private readonly settingsService: SettingsService,
     private readonly channels: PaymentChannelService,
     private readonly config: ConfigService,
+    private readonly redis: RedisService,
   ) {}
 
   listChannels(query: ListPaymentChannelsQueryDto) {
@@ -87,6 +89,10 @@ export class PaymentService {
     }
     if (amount.lessThan('0.1') || amount.greaterThan('100000')) {
       throw new BadRequestException('充值金额必须在 0.1 至 100000 元之间');
+    }
+
+    if (await this.redis.isRateLimited(`payment:create:${user.id}`, 5, 1800)) {
+      throw new BadRequestException('创建支付订单过于频繁，请稍后重试');
     }
 
     const paymentMethod = dto.paymentMethod as PaymentMethod;
@@ -265,6 +271,10 @@ export class PaymentService {
     const savedAction = this.getOrderAction(order);
     if (this.isFreshRedirectAction(order, savedAction)) return this.serializeOrder(order);
 
+    if (await this.redis.isRateLimited(`payment:resume:${userId}`, 10, 60)) {
+      throw new BadRequestException('恢复支付过于频繁，请稍后重试');
+    }
+
     let result: PaymentCreateResult;
     try {
       result = await usable!.adapter.createPayment(
@@ -332,6 +342,14 @@ export class PaymentService {
     if (this.isClaimedPayableOrder(order)) {
       await this.creditClaimedPayment(order);
       return this.getOrder(userId, orderNo);
+    }
+    if (await this.redis.isRateLimited(`payment:sync:${userId}`, 30, 60)) {
+      throw new BadRequestException('同步支付订单过于频繁，请稍后重试');
+    }
+    // Reuse the persisted status while another request is querying the same
+    // order or has queried it recently; callbacks remain independent.
+    if (!await this.redis.setNX(`payment:sync:order:${order.id}`, '1', 10)) {
+      return this.serializeOrder(order);
     }
     const { adapter, config } = await this.channels.getById(order.channelId, order.channelConfigVersion);
     if (!adapter.queryPayment) throw new BadRequestException('当前渠道不支持主动查询');

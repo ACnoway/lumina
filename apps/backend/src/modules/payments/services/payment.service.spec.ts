@@ -3,6 +3,7 @@ import { PaymentChannel, PaymentOrder, PaymentOrderStatus } from '@prisma/client
 import { Decimal } from '@prisma/client/runtime/library';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { RedisService } from '../../../redis/redis.service';
 import { WalletService } from '../../wallet/wallet.service';
 import { SettingsService } from '../../settings/settings.service';
 import { PaymentChannelError, PaymentErrorCode } from '../core/payment.errors';
@@ -83,17 +84,74 @@ function createService() {
   const config = {
     get: jest.fn((key: string) => key === 'PAYMENT_NOTIFY_BASE_URL' ? 'https://api.example.com' : undefined),
   };
+  const redis = {
+    isRateLimited: jest.fn().mockResolvedValue(false),
+    setNX: jest.fn().mockResolvedValue(true),
+  };
   const service = new PaymentService(
     prisma as unknown as PrismaService,
     walletService as unknown as WalletService,
     settingsService as unknown as SettingsService,
     channels as never,
     config as unknown as ConfigService,
+    redis as unknown as RedisService,
   );
-  return { service, prisma, walletService, adapter, channels, settingsService, config };
+  return { service, prisma, walletService, adapter, channels, settingsService, config, redis };
 }
 
 describe('PaymentService', () => {
+  it('limits new orders without blocking idempotent retrieval', async () => {
+    const { service, prisma, redis, channels } = createService();
+    const order = makeOrder();
+    prisma.paymentOrder.findFirst.mockResolvedValueOnce(order).mockResolvedValueOnce(null);
+    redis.isRateLimited.mockResolvedValue(true);
+    await expect(service.createPayment({ id: order.userId } as never, { amount: '10', paymentMethod: 'ALIPAY' }, 'existing'))
+      .resolves.toMatchObject({ orderNo: order.orderNo });
+    expect(redis.isRateLimited).not.toHaveBeenCalled();
+    await expect(service.createPayment({ id: order.userId } as never, { amount: '10', paymentMethod: 'ALIPAY' }, 'new'))
+      .rejects.toThrow('创建支付订单过于频繁');
+    expect(channels.getUsableChannelForMethod).not.toHaveBeenCalled();
+  });
+
+  it('reuses the persisted order when another recent sync holds the order quota', async () => {
+    const { service, prisma, adapter, redis } = createService();
+    const order = makeOrder();
+    prisma.paymentOrder.findFirst.mockResolvedValue(order);
+    redis.setNX.mockResolvedValue(false);
+    await expect(service.syncOrder(order.userId, order.orderNo)).resolves.toMatchObject({ status: 'PENDING' });
+    expect(redis.setNX).toHaveBeenCalledWith(`payment:sync:order:${order.id}`, '1', 10);
+    expect(adapter.queryPayment).not.toHaveBeenCalled();
+  });
+
+  it('blocks repeated syncs before reaching the payment provider', async () => {
+    const { service, prisma, adapter, redis } = createService();
+    const order = makeOrder();
+    prisma.paymentOrder.findFirst.mockResolvedValue(order);
+    redis.isRateLimited.mockResolvedValue(true);
+    await expect(service.syncOrder(order.userId, order.orderNo)).rejects.toThrow('同步支付订单过于频繁');
+    expect(adapter.queryPayment).not.toHaveBeenCalled();
+  });
+
+  it('limits regenerated payment actions before reaching the provider', async () => {
+    const { service, prisma, adapter, redis } = createService();
+    const order = { ...makeOrder(), metadata: null };
+    prisma.paymentOrder.findFirst.mockResolvedValue(order);
+    redis.isRateLimited.mockResolvedValue(true);
+    await expect(service.resumePayment(order.userId, order.orderNo)).rejects.toThrow('恢复支付过于频繁');
+    expect(adapter.createPayment).not.toHaveBeenCalled();
+  });
+
+  it('recovers claimed payments without checking the sync quota', async () => {
+    const { service, prisma, walletService, redis } = createService();
+    const order = { ...makeOrder(), paidAt: new Date(), paidAmount: new Decimal('10') };
+    prisma.paymentOrder.findFirst.mockResolvedValue(order);
+    prisma.paymentOrder.updateMany.mockResolvedValue({ count: 1 });
+    walletService.recharge.mockResolvedValue({});
+    redis.isRateLimited.mockResolvedValue(true);
+    await service.syncOrder(order.userId, order.orderNo);
+    expect(walletService.recharge).toHaveBeenCalled();
+    expect(redis.isRateLimited).not.toHaveBeenCalled();
+  });
   it('does not credit the wallet for an unpaid query result', async () => {
     const { service, prisma, walletService, adapter } = createService();
     const order = makeOrder();
