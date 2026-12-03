@@ -12,7 +12,7 @@ import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
 import * as bcrypt from 'bcrypt';
 import { Prisma, User } from '@prisma/client';
-import { randomInt } from 'crypto';
+import { createHash, randomInt } from 'crypto';
 import { RedisService } from '../../redis/redis.service';
 import { UsersService } from '../users/users.service';
 import { SmsChannelService } from '../sms/services/sms-channel.service';
@@ -108,16 +108,22 @@ export class AuthService {
     await Promise.allSettled([this.redis.del(codeKey), this.redis.del(cooldownKey)]);
   }
 
-  private async sendEmailCode(email: string, purpose: AuthCodePurpose): Promise<void> {
+  private async sendEmailCode(email: string, purpose: AuthCodePurpose, ip: string): Promise<void> {
     const normalizedEmail = this.getEmailTarget(email);
-    const existingUser = await this.usersService.findByEmail(normalizedEmail);
-    if (purpose === 'register' && existingUser) throw new ConflictException('该邮箱已注册，请直接登录');
-    if (purpose === 'login' && !existingUser) throw new BadRequestException('该邮箱尚未注册，请先注册');
+    if (await this.redis.isRateLimited(`auth:email:rate:ip:${ip || 'unknown'}`, 20, 3600)) {
+      throw new BadRequestException('请求过于频繁，请稍后再试');
+    }
 
     const codeKey = getEmailCodeKey(normalizedEmail, purpose);
     const cooldownKey = getEmailCooldownKey(normalizedEmail, purpose);
     const retryAfterSeconds = await this.reserveSendCooldown(cooldownKey);
     if (retryAfterSeconds !== null) throw new BadRequestException(`验证码已发送，请在 ${retryAfterSeconds} 秒后重试`);
+    if (await this.redis.isRateLimited('auth:email:rate:global', 500, 3600)) {
+      throw new BadRequestException('请求过于频繁，请稍后再试');
+    }
+
+    const existingUser = await this.usersService.findByEmail(normalizedEmail);
+    if ((purpose === 'register' && existingUser) || (purpose === 'login' && !existingUser)) return;
 
     const code = this.generateCode();
     try {
@@ -130,15 +136,14 @@ export class AuthService {
       await this.redis.set(codeKey, code, VERIFICATION_CODE_TTL_SECONDS);
       this.logger.log(`Verification email sent to ${normalizedEmail}`);
     } catch (error) {
-      await this.clearSendState(codeKey, cooldownKey);
+      await this.redis.del(codeKey);
       this.logger.error(`Failed to send verification email: ${String(error)}`);
-      throw new BadRequestException('邮件发送失败，请稍后重试');
     }
   }
 
   /** Legacy-compatible email verification-code endpoint. */
-  async sendCode(email: string, purpose: AuthCodePurpose = 'login'): Promise<void> {
-    return this.sendEmailCode(email, purpose);
+  async sendCode(email: string, purpose: AuthCodePurpose = 'login', ip = 'unknown'): Promise<void> {
+    return this.sendEmailCode(email, purpose, ip);
   }
 
   async sendSmsCode(phone: string, purpose: AuthCodePurpose = 'login', ip = 'unknown', ownerId?: string): Promise<void> {
@@ -218,8 +223,14 @@ export class AuthService {
     return this.issueToken(user);
   }
 
-  async passwordLogin(account: string, password: string): Promise<{ accessToken: string; user: User }> {
-    const user = await this.findByTarget(this.resolveTarget({ account }));
+  async passwordLogin(account: string, password: string, ip = 'unknown'): Promise<{ accessToken: string; user: User }> {
+    const target = this.resolveTarget({ account });
+    const accountHash = createHash('sha256').update(`${target.type}:${target.value}`).digest('hex');
+    if (await this.redis.isRateLimited(`auth:password:rate:ip:${ip || 'unknown'}`, 50, 900) ||
+        await this.redis.isRateLimited(`auth:password:rate:account:${accountHash}`, 10, 900)) {
+      throw new BadRequestException('请求过于频繁，请稍后再试');
+    }
+    const user = await this.findByTarget(target);
     if (!user?.password || !(await bcrypt.compare(password, user.password))) throw new UnauthorizedException('邮箱或密码错误');
     return this.issueToken(user);
   }

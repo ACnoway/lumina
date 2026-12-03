@@ -35,8 +35,8 @@ export class AuthController {
       await this.authService.sendSmsCode(dto.phone || dto.account!, 'login', request.ip);
       return { message: '如果账号存在，验证码将发送到对应手机号' };
     }
-    await this.authService.sendCode(dto.email || dto.account!, 'login');
-    return { message: '验证码已发送，请查收邮件' };
+    await this.authService.sendCode(dto.email || dto.account!, 'login', request.ip);
+    return { message: '如果账号符合条件，验证码将发送到对应邮箱' };
   }
 
   /**
@@ -49,8 +49,8 @@ export class AuthController {
       await this.authService.sendSmsCode(dto.phone || dto.account!, 'register', request.ip);
       return { message: '注册短信验证码已发送' };
     }
-    await this.authService.sendCode(dto.email || dto.account!, 'register');
-    return { message: '注册验证码已发送，请查收邮件' };
+    await this.authService.sendCode(dto.email || dto.account!, 'register', request.ip);
+    return { message: '如果账号符合条件，验证码将发送到对应邮箱' };
   }
 
   /**
@@ -70,9 +70,9 @@ export class AuthController {
    */
   @Post('password-login')
   @HttpCode(HttpStatus.OK)
-  async passwordLogin(@Body() dto: PasswordLoginDto): Promise<LoginResponse> {
+  async passwordLogin(@Body() dto: PasswordLoginDto, @Req() request: Request): Promise<LoginResponse> {
     const account = dto.account || dto.email || dto.phone!;
-    const { accessToken, user } = await this.authService.passwordLogin(account, dto.password);
+    const { accessToken, user } = await this.authService.passwordLogin(account, dto.password, request.ip);
 
     return this.toLoginResponse(accessToken, user);
   }

@@ -39,7 +39,7 @@ export default function RegisterPage() {
     setSendingCode(true);
     try {
       await apiClient.post('/auth/register/send-code', method === 'email' ? { email: email.trim() } : { phone: phone.trim() });
-      setInfo(method === 'email' ? '注册验证码已发送，请查收邮件' : '注册短信验证码已发送');
+      setInfo(method === 'email' ? '如果账号符合条件，验证码将发送到对应邮箱' : '注册短信验证码已发送');
       return true;
     } catch (err: unknown) { setError(err instanceof Error ? err.message : '发送失败'); return false; }
     finally { setSendingCode(false); }

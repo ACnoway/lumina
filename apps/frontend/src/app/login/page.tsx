@@ -42,7 +42,7 @@ export default function LoginPage() {
     setSendingCode(true);
     try {
       await apiClient.post('/auth/send-code', { account: account.trim() });
-      setInfo(codeChannel === 'sms' ? '如果账号存在，验证码将发送到对应手机号' : '验证码已发送，请查收邮件');
+      setInfo(codeChannel === 'sms' ? '如果账号存在，验证码将发送到对应手机号' : '如果账号符合条件，验证码将发送到对应邮箱');
       return true;
     } catch (err: unknown) { setError(err instanceof Error ? err.message : '发送失败'); return false; }
     finally { setSendingCode(false); }

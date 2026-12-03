@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { User } from '@prisma/client';
@@ -186,36 +186,40 @@ describe('AuthService verification codes', () => {
 
   it('only sends login codes to existing users', async () => {
     const unknownUser = createService();
-    await expect(unknownUser.service.sendCode('user@example.com', 'login')).rejects.toThrow(
-      new BadRequestException('该邮箱尚未注册，请先注册'),
-    );
+    await expect(unknownUser.service.sendCode('user@example.com', 'login')).resolves.toBeUndefined();
+    expect(unknownUser.sendMail).not.toHaveBeenCalled();
 
     const existingUser = createService(createUser());
     await expect(existingUser.service.sendCode('user@example.com', 'login')).resolves.toBeUndefined();
   });
 
-  it('rejects registration codes for existing users', async () => {
+  it('returns the same response without sending registration codes to existing users', async () => {
     const store = createService(createUser());
 
-    await expect(store.service.sendCode('user@example.com', 'register')).rejects.toThrow(
-      new ConflictException('该邮箱已注册，请直接登录'),
-    );
+    await expect(store.service.sendCode('user@example.com', 'register')).resolves.toBeUndefined();
     expect(store.sendMail).not.toHaveBeenCalled();
   });
 
-  it('clears the purpose-scoped code and cooldown when mail delivery fails', async () => {
+  it('does not disclose delivery failure and retains the same cooldown', async () => {
     const store = createService();
     store.sendMail.mockRejectedValueOnce(new Error('SMTP unavailable'));
 
-    await expect(store.service.sendCode('user@example.com', 'register')).rejects.toThrow(
-      new BadRequestException('邮件发送失败，请稍后重试'),
-    );
+    await expect(store.service.sendCode('user@example.com', 'register')).resolves.toBeUndefined();
 
     await expect(store.redis.get('auth:code:register:user@example.com')).resolves.toBeNull();
-    await expect(store.redis.get('auth:code:cooldown:register:user@example.com')).resolves.toBeNull();
+    await expect(store.redis.get('auth:code:cooldown:register:user@example.com')).resolves.toBe('1');
 
-    await store.service.sendCode('user@example.com', 'register');
-    expect(store.sendMail).toHaveBeenCalledTimes(2);
+    await expect(store.service.sendCode('user@example.com', 'register')).rejects.toThrow('验证码已发送');
+    expect(store.sendMail).toHaveBeenCalledTimes(1);
+  });
+
+  it('limits email requests by source and globally before sending', async () => {
+    const store = createService();
+    store.redis.isRateLimited.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await expect(store.service.sendCode('user@example.com', 'register', '192.0.2.10')).rejects.toThrow('请求过于频繁');
+    expect(store.redis.isRateLimited).toHaveBeenNthCalledWith(1, 'auth:email:rate:ip:192.0.2.10', 20, 3600);
+    expect(store.redis.isRateLimited).toHaveBeenNthCalledWith(2, 'auth:email:rate:global', 500, 3600);
+    expect(store.sendMail).not.toHaveBeenCalled();
   });
 
   it('enforces a 60-second cooldown without sending another email', async () => {
@@ -363,5 +367,14 @@ describe('AuthService login and registration', () => {
     await expect(store.service.passwordLogin('user@example.com', 'wrong-password')).rejects.toThrow(
       new UnauthorizedException('邮箱或密码错误'),
     );
+  });
+
+  it('limits password attempts by client IP and normalized account', async () => {
+    const store = createService();
+    store.redis.isRateLimited.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await expect(store.service.passwordLogin('USER@example.com', 'wrong', '192.0.2.10')).rejects.toThrow('请求过于频繁');
+    expect(store.redis.isRateLimited).toHaveBeenNthCalledWith(1, 'auth:password:rate:ip:192.0.2.10', 50, 900);
+    expect(store.redis.isRateLimited).toHaveBeenNthCalledWith(2, expect.stringMatching(/^auth:password:rate:account:[a-f0-9]{64}$/), 10, 900);
+    expect(store.users.findByEmail).not.toHaveBeenCalled();
   });
 });
