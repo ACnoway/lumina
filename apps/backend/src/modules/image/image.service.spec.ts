@@ -245,7 +245,7 @@ describe('ImageService durable queue integration', () => {
 
   it('sends the reference and image-to-image parameters to Stability', async () => {
     const { service } = createService();
-    const post = jest.spyOn(axios, 'post').mockResolvedValue({ data: Buffer.from('result') });
+    const post = jest.spyOn(axios, 'post').mockResolvedValue({ data: Buffer.from('result'), headers: { 'content-type': 'image/png' } });
     try {
       await (service as any).callStabilityImage({}, 'sd3', 'edit', 'blur', { width: 1024, height: 1024 }, 'ref-key', referenceImage);
       const form = post.mock.calls[0][1] as FormData;
