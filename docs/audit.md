@@ -91,6 +91,7 @@
 - 新建或更新供应商配置时使用独立的 `PROVIDER_CONFIG_ENCRYPTION_KEY` 以 AES-256-GCM 加密 API Key；管理接口不返回密钥，上游路由时才解密。缺少有效密钥时不能保存供应商配置。
 - 旧明文配置为兼容仍可读取，需执行 `providers:encrypt-keys` 才会在数据库中加密；独立轮换命令及操作要求见[安全配置与轮换](security-operations.md)。旧数据库备份中的明文及可能已泄露的上游凭据不受代码更新影响。
 - 本地静态验证：backend TypeScript `--noEmit`、供应商相关 TypeScript 文件 ESLint（无错误）及 `git diff --check` 通过。
+- 远端验证：`lch:/root/lumina` 在 `4f76076` 上的供应商加密、配置及审计测试 3 套 14 项通过；在 `86aa235` 上使用临时 PostgreSQL 的迁移、轮换和跨记录回滚集成测试 1 套 2 项通过，容器已清理。未修改实际数据库、运行全量测试或构建。
 
 ## 严重
 
