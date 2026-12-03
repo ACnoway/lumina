@@ -69,6 +69,7 @@
 - 生图上游 JSON 响应限制为 Base64 形式的 20 MiB 图片加 1 MiB 额外数据；下载及 Stability 二进制响应限制为 20 MiB，URL 和 Stability 响应仅接受声明为 PNG、JPEG 或 WebP 的内容类型。Base64 解码前校验格式及长度，解码后也检查大小和非空。
 - 此阶段尚未限制下载 URL 的目标主机或重定向，也未防范 DNS 重绑定；因此恶意上游仍可造成 SSRF，必须在上游受信且网络隔离的条件下使用，完整 SSRF 防护仍待实现。内容类型只校验声明，未验证图片文件内容。
 - 本地静态验证：backend TypeScript `--noEmit`、生图服务及测试文件 ESLint（无错误）和 `git diff --check` 通过。
+- 远端验证：`lch:/root/lumina` 在 `main` 的 `447cbf9` 上运行生图服务定向 Jest 测试，1 套 25 项通过，包括本机 HTTP 服务发送超限响应的实际下载测试。首次运行因旧 Stability 模拟响应缺少内容类型而失败，补齐模拟后通过；未运行全量测试、构建或部署。
 
 ## 严重
 
