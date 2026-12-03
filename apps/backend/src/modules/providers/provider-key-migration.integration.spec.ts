@@ -27,10 +27,8 @@ describeDatabase('provider key migration and rotation', () => {
 
   beforeAll(() => { prisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } }); });
 
-  afterAll(async () => {
-    await prisma.provider.deleteMany({ where: { name } });
-    await prisma.$disconnect();
-  });
+  afterEach(async () => { await prisma.provider.deleteMany({ where: { name: { startsWith: name } } }); });
+  afterAll(async () => { await prisma.$disconnect(); });
 
   it('migrates plaintext, rejects an incorrect old key, and rotates without exposing secrets', async () => {
     await prisma.provider.create({ data: {
@@ -57,5 +55,19 @@ describeDatabase('provider key migration and rotation', () => {
     const result = await prisma.provider.findUniqueOrThrow({ where: { name } });
     expect(newCrypto.decrypt((result.config as Record<string, string>).apiKey)).toBe('legacy-secret');
     expect(() => oldCrypto.decrypt((result.config as Record<string, string>).apiKey)).toThrow();
+  }, 120000);
+
+  it('rolls back earlier writes when a later provider has invalid ciphertext', async () => {
+    const suffix = randomUUID();
+    await prisma.provider.create({ data: {
+      id: `a-${suffix}`, name: `${name}-first`, apiFormat: 'openai_chat', config: { apiKey: 'still-plaintext' },
+    } });
+    await prisma.provider.create({ data: {
+      id: `z-${suffix}`, name: `${name}-last`, apiFormat: 'openai_chat', config: { apiKey: 'lumina:provider-key:v1:invalid' },
+    } });
+    const failed = run('encrypt', { PROVIDER_CONFIG_ENCRYPTION_KEY: oldKey });
+    expect(failed.status).not.toBe(0);
+    const first = await prisma.provider.findUniqueOrThrow({ where: { name: `${name}-first` } });
+    expect(first.config).toEqual({ apiKey: 'still-plaintext' });
   }, 120000);
 });

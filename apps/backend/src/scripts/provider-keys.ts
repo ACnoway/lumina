@@ -27,7 +27,7 @@ async function main(): Promise<void> {
   const prisma = new PrismaClient();
   try {
     const count = await prisma.$transaction(async (tx) => {
-      const providers = await tx.provider.findMany({ select: { id: true, config: true } });
+      const providers = await tx.provider.findMany({ select: { id: true, config: true }, orderBy: { id: 'asc' } });
       let updated = 0;
       for (const provider of providers) {
         const config = provider.config;
