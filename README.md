@@ -74,7 +74,7 @@ docker exec -w /app/apps/backend lumina-backend pnpm exec prisma migrate status
 邮箱和短信验证码在有效期内允许四次错误，第五次错误会使该验证码失效；输入正确后立即一次性消费，重新发送新验证码会重置错误次数。
 绑定或更换手机号时，需要验证当前密码、已绑定邮箱或已验证手机号，并验证新手机号。密码或手机号变更成功后，原有登录令牌对后续请求失效，需要重新登录；已建立的长连接不会立即主动断开。
 开发用 Compose 的 PostgreSQL、Redis 和 MinIO 端口仅绑定本机回环地址。
-供应商修改 Base URL 或 API 格式时需要重新填写 API Key；数据库中的供应商密钥仍以明文保存，应保护数据库及备份。
+供应商修改 Base URL 或 API 格式时需要重新填写 API Key。新写入的供应商密钥使用独立的 `PROVIDER_CONFIG_ENCRYPTION_KEY` 加密；旧明文数据需要按[安全配置与轮换](docs/security-operations.md)执行迁移。
 
 ### 提示词优化模型
 

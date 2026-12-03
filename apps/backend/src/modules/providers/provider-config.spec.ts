@@ -7,6 +7,9 @@ import { RedisService } from '../../redis/redis.service';
 import { CreateProviderDto, UpdateProviderDto } from './dto/providers.dto';
 import { ProvidersService } from './providers.service';
 import { assertValidProviderConfig, getProviderConfigError } from './provider-config';
+import { ProviderKeyCrypto } from './provider-key-crypto';
+
+const secret = 'provider-test-key-with-at-least-32-characters';
 
 const validProviderConfig = {
   apiKey: 'sk-test',
@@ -75,7 +78,7 @@ describe('provider configuration validation', () => {
       { provider, platformModel: {} } as unknown as PrismaService,
       {} as RedisService,
       {
-        get: jest.fn((_: string, defaultValue: number) => defaultValue),
+        get: jest.fn((key: string, defaultValue: number) => key === 'PROVIDER_CONFIG_ENCRYPTION_KEY' ? secret : defaultValue),
       } as unknown as ConfigService,
     );
 
@@ -104,7 +107,7 @@ describe('provider configuration validation', () => {
       { provider, platformModel: {} } as unknown as PrismaService,
       {} as RedisService,
       {
-        get: jest.fn((_: string, defaultValue: number) => defaultValue),
+        get: jest.fn((key: string, defaultValue: number) => key === 'PROVIDER_CONFIG_ENCRYPTION_KEY' ? secret : defaultValue),
       } as unknown as ConfigService,
     );
 
@@ -114,15 +117,11 @@ describe('provider configuration validation', () => {
       },
     });
 
-    expect(provider.update).toHaveBeenCalledWith({
-      where: { id: 'provider-1' },
-      data: {
-        config: {
-          ...validProviderConfig,
-          timeout: 60000,
-        },
-      },
-    });
+    const firstConfig = provider.update.mock.calls[0][0].data.config;
+    const crypto = new ProviderKeyCrypto(new ConfigService({ PROVIDER_CONFIG_ENCRYPTION_KEY: secret }));
+    expect(firstConfig).toMatchObject({ baseUrl: validProviderConfig.baseUrl, timeout: 60000 });
+    expect(firstConfig.apiKey).not.toBe(validProviderConfig.apiKey);
+    expect(crypto.decrypt(firstConfig.apiKey)).toBe(validProviderConfig.apiKey);
 
     await expect(service.updateProvider('provider-1', {
       config: { baseUrl: 'https://other.example.com/v1' },
@@ -135,9 +134,36 @@ describe('provider configuration validation', () => {
     await service.updateProvider('provider-1', {
       config: { baseUrl: 'https://other.example.com/v1', apiKey: 'new-key' },
     });
-    expect(provider.update).toHaveBeenLastCalledWith({
-      where: { id: 'provider-1' },
-      data: { config: { ...validProviderConfig, baseUrl: 'https://other.example.com/v1', apiKey: 'new-key' } },
+    const updatedConfig = provider.update.mock.calls[1][0].data.config;
+    expect(updatedConfig.baseUrl).toBe('https://other.example.com/v1');
+    expect(updatedConfig.apiKey).not.toBe('new-key');
+    expect(crypto.decrypt(updatedConfig.apiKey)).toBe('new-key');
+  });
+
+  it('encrypts newly created keys and decrypts them only for upstream routing', async () => {
+    const config = new ConfigService({ PROVIDER_CONFIG_ENCRYPTION_KEY: secret });
+    const crypto = new ProviderKeyCrypto(config);
+    const provider = { id: 'provider-1', name: 'example', isActive: true, config: validProviderConfig };
+    const prisma = {
+      provider: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockImplementation(async ({ data }) => ({ ...provider, ...data })),
+      },
+      platformModel: { findUnique: jest.fn() },
+    };
+    const redis = { get: jest.fn().mockResolvedValue(null), isRateLimited: jest.fn().mockResolvedValue(false) };
+    const service = new ProvidersService(prisma as unknown as PrismaService, redis as unknown as RedisService, config);
+    const created = await service.createProvider({ name: 'example', apiFormat: 'openai_chat', config: validProviderConfig });
+    const stored = created.config as Record<string, string>;
+    expect(stored.apiKey).not.toBe(validProviderConfig.apiKey);
+    expect(crypto.decrypt(stored.apiKey)).toBe(validProviderConfig.apiKey);
+    prisma.platformModel.findUnique.mockResolvedValue({
+      isActive: true,
+      upstreamModels: [{ id: 'upstream-1', providerId: provider.id, provider: created, priority: 1, weight: 1 }],
     });
+    const resolved = await service.resolveUpstream('model');
+    expect((resolved.provider.config as Record<string, string>).apiKey).toBe(validProviderConfig.apiKey);
+    expect((resolved.upstreamModel.provider.config as Record<string, string>).apiKey).toBe(validProviderConfig.apiKey);
+    expect(stored.apiKey).not.toBe(validProviderConfig.apiKey);
   });
 });

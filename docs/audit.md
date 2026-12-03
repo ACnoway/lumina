@@ -30,7 +30,7 @@
 - 聊天会话、消息及生图历史分页每页最多 100 条，超过上限的请求返回验证错误。
 - 注册赠额默认改为 0；已有环境显式设置的 `INITIAL_BALANCE` 不受影响。若主动启用赠额，仍需结合业务控制批量注册和监控消费。
 - 开发 Compose 的 PostgreSQL、Redis、MinIO 端口只绑定 `127.0.0.1`。
-- 更新供应商 Base URL 或 API 格式时必须显式重新填写 API Key，避免将已保存的密钥静默发送到新地址。供应商密钥仍明文存储，本项只解决地址变更时的密钥复用，数据库及备份泄露风险尚未解决。
+- 更新供应商 Base URL 或 API 格式时必须显式重新填写 API Key，避免将已保存的密钥静默发送到新地址。供应商密钥加密的后续修复见第十一阶段。
 - 本地静态验证：backend 和 frontend TypeScript `--noEmit`、改动的 backend TypeScript 文件 ESLint（无错误）以及 `git diff --check` 通过。本机 pnpm 自动安装因符号链接权限失败，类型与 lint 检查直接调用现有依赖完成。
 - 远端验证：`lch:/root/lumina` 拉取代码提交 `98ae9bd` 后，供应商配置定向 Jest 测试 1 套 9 项通过。未运行全量测试、构建或部署。
 - 以下原始发现继续保留作为审查基线；除本节明确列出的部分外，其他剩余风险仍待修复。
@@ -85,6 +85,12 @@
 - 新增数据库迁移；已有长期连接不会被主动中断，重连和后续请求会检查新版本。历史数据中未能确认是否验证的邮箱仍须核查，否则不应将其视为可靠的身份验证方式。
 - 本地静态验证：更新 Prisma Client 后，backend 和 frontend TypeScript `--noEmit`、Prisma schema 校验、相关后端文件 ESLint（无错误）及 `git diff --check` 通过。
 - 远端验证：`lch:/root/lumina` 的 `148e528` 上，认证服务、JWT 策略及用户服务定向 Jest 测试 3 套 36 项通过；临时隔离 PostgreSQL 中 16 项 Prisma 迁移全部成功，测试后容器自动清理。未运行全量测试、构建或实际数据库迁移。
+
+## 第十一阶段：供应商密钥加密（2026 年 12 月 3 日）
+
+- 新建或更新供应商配置时使用独立的 `PROVIDER_CONFIG_ENCRYPTION_KEY` 以 AES-256-GCM 加密 API Key；管理接口不返回密钥，上游路由时才解密。缺少有效密钥时不能保存供应商配置。
+- 旧明文配置为兼容仍可读取，需执行 `providers:encrypt-keys` 才会在数据库中加密；独立轮换命令及操作要求见[安全配置与轮换](security-operations.md)。旧数据库备份中的明文及可能已泄露的上游凭据不受代码更新影响。
+- 本地静态验证：backend TypeScript `--noEmit`、供应商相关 TypeScript 文件 ESLint（无错误）及 `git diff --check` 通过。
 
 ## 严重
 

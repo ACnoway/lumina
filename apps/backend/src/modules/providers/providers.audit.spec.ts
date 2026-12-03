@@ -27,7 +27,7 @@ describe('ProvidersController audit logging', () => {
       get: jest.fn().mockReturnValue('Lumina test'),
     } as unknown as Request;
 
-    await controller.createProvider(
+    const response = await controller.createProvider(
       { id: 'admin-1' } as User,
       {
         name: 'example-provider',
@@ -55,5 +55,6 @@ describe('ProvidersController audit logging', () => {
       }),
     );
     expect(JSON.stringify(audit.record.mock.calls[0][0])).not.toContain('must-not-be-audited');
+    expect(JSON.stringify(response)).not.toContain('must-not-be-audited');
   });
 });

@@ -17,6 +17,7 @@ import {
 } from '@prisma/client';
 import { assertValidPlatformModelPricing } from './platform-model-pricing';
 import { assertValidProviderConfig, assertValidProviderConfigPatch } from './provider-config';
+import { ProviderKeyCrypto } from './provider-key-crypto';
 
 /**
  * 路由结果
@@ -32,6 +33,7 @@ export interface ResolvedUpstream {
 @Injectable()
 export class ProvidersService {
   private readonly logger = new Logger(ProvidersService.name);
+  private readonly keyCrypto: ProviderKeyCrypto;
 
   // 熔断器配置
   private readonly CIRCUIT_FAILURE_THRESHOLD: number;
@@ -45,6 +47,7 @@ export class ProvidersService {
     private readonly redis: RedisService,
     private readonly configService: ConfigService,
   ) {
+    this.keyCrypto = new ProviderKeyCrypto(this.configService);
     this.CIRCUIT_FAILURE_THRESHOLD =
       this.configService.get<number>('CIRCUIT_FAILURE_THRESHOLD', 5) || 5;
     this.CIRCUIT_RESET_TIMEOUT =
@@ -239,7 +242,7 @@ export class ProvidersService {
         name: data.name,
         apiFormat: data.apiFormat as ApiFormat,
         supportsStreaming: data.supportsStreaming ?? true,
-        config: data.config,
+        config: { ...data.config, apiKey: this.keyCrypto.encrypt(data.config.apiKey) },
         isActive: data.isActive ?? true,
       },
     });
@@ -267,7 +270,7 @@ export class ProvidersService {
       data.config === undefined
         ? undefined
         : {
-            ...((provider.config as Record<string, any>) || {}),
+            ...this.providerConfigForUse(provider),
             ...data.config,
           };
 
@@ -301,7 +304,7 @@ export class ProvidersService {
         ...(data.name !== undefined && { name: data.name }),
         ...(data.apiFormat !== undefined && { apiFormat: data.apiFormat as ApiFormat }),
         ...(data.supportsStreaming !== undefined && { supportsStreaming: data.supportsStreaming }),
-        ...(nextConfig !== undefined && { config: nextConfig }),
+        ...(nextConfig !== undefined && { config: { ...nextConfig, apiKey: this.keyCrypto.encrypt(nextConfig.apiKey) } }),
         ...(data.isActive !== undefined && { isActive: data.isActive }),
       },
     });
@@ -317,6 +320,12 @@ export class ProvidersService {
     }
 
     return this.prisma.provider.delete({ where: { id } });
+  }
+
+  private providerConfigForUse(provider: Provider): Record<string, any> {
+    const config = { ...((provider.config as Record<string, any>) || {}) };
+    if (typeof config.apiKey === 'string') config.apiKey = this.keyCrypto.decrypt(config.apiKey);
+    return config;
   }
 
   // ==================== 上游映射管理 ====================
@@ -521,9 +530,10 @@ export class ProvidersService {
           `路由成功: platformModel=${platformModelName}, providerId=${providerId}, upstreamModelId=${upstreamModelId}`,
         );
 
+        const resolvedProvider = { ...candidate.provider, config: this.providerConfigForUse(candidate.provider) };
         return {
-          upstreamModel: candidate,
-          provider: candidate.provider,
+          upstreamModel: { ...candidate, provider: resolvedProvider },
+          provider: resolvedProvider,
           upstreamModelId: candidate.id,
           providerId: candidate.providerId,
           recordResult: async (success: boolean) => {
