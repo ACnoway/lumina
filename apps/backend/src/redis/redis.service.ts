@@ -130,13 +130,21 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     subscriber.on('error', (error) => {
       console.error(`Redis subscriber error on ${channel}`, error);
     });
-    await subscriber.connect();
-    await subscriber.subscribe(channel, handler);
+    try {
+      await subscriber.connect();
+      await subscriber.subscribe(channel, handler);
+    } catch (error) {
+      if (subscriber.isOpen) await subscriber.disconnect();
+      throw error;
+    }
 
     return async () => {
       if (subscriber.isOpen) {
-        await subscriber.unsubscribe(channel);
-        await subscriber.disconnect();
+        try {
+          await subscriber.unsubscribe(channel);
+        } finally {
+          if (subscriber.isOpen) await subscriber.disconnect();
+        }
       }
     };
   }

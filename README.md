@@ -117,6 +117,7 @@ Docker 生产编排会设置 `TRUST_PROXY=true`，使微信 H5 下单可取得 N
 - 管理员：`GET /support/admin/conversations`、`GET /support/admin/conversations/:id/messages`、`POST /support/admin/conversations/:id/messages`、`PATCH /support/admin/conversations/:id/status`、`POST /support/admin/conversations/:id/read`、`GET /support/admin/unread-count`、`GET /support/admin/events`
 
 消息长度限制为 2000 个字符，用户发送频率限制为每分钟 20 条；停用账号不能访问接口，普通用户不能访问管理队列。
+每个后端进程最多允许 200 条客服实时连接，同一账号最多 3 条（用户与管理员订阅合计）；超限时返回 429，客户端仍可通过轮询获取消息。多实例各自计数，Redis 订阅连接数也随实例数增加。
 
 ### AI 聊天图片
 

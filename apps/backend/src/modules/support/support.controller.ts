@@ -2,6 +2,9 @@ import {
   Body,
   Controller,
   Get,
+  HttpException,
+  HttpStatus,
+  Logger,
   Param,
   Patch,
   Post,
@@ -30,6 +33,10 @@ import {
 @Controller('support')
 @UseGuards(JwtAuthGuard)
 export class SupportController {
+  private readonly logger = new Logger(SupportController.name);
+  private readonly connectionsByUser = new Map<string, number>();
+  private connectionCount = 0;
+
   constructor(private readonly supportService: SupportService) {}
 
   @Get('conversation')
@@ -66,11 +73,11 @@ export class SupportController {
     @Req() request: Request,
     @Res() response: Response,
   ): Promise<void> {
-    const conversation = await this.supportService.getUserConversation(user.id);
     await this.openSse(
       response,
       request,
-      supportConversationEventsChannel(conversation.id),
+      user.id,
+      async () => supportConversationEventsChannel((await this.supportService.getUserConversation(user.id)).id),
     );
   }
 
@@ -152,57 +159,84 @@ export class SupportController {
   @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @ApiOperation({ summary: '订阅客服队列 SSE' })
   async adminEvents(
+    @CurrentUser() user: User,
     @Req() request: Request,
     @Res() response: Response,
   ): Promise<void> {
-    await this.openSse(response, request, SUPPORT_ADMIN_EVENTS_CHANNEL);
+    await this.openSse(response, request, user.id, async () => SUPPORT_ADMIN_EVENTS_CHANNEL);
   }
 
   private async openSse(
     response: Response,
     request: Request,
-    channel: string,
+    userId: string,
+    getChannel: () => Promise<string>,
   ): Promise<void> {
-    response.status(200);
-    response.setHeader('Content-Type', 'text/event-stream');
-    response.setHeader('Cache-Control', 'no-cache, no-store, no-transform');
-    response.setHeader('Connection', 'keep-alive');
-    response.setHeader('X-Accel-Buffering', 'no');
-    response.flushHeaders?.();
+    const current = this.connectionsByUser.get(userId) ?? 0;
+    if (current >= 3 || this.connectionCount >= 200) {
+      throw new HttpException('客服实时连接过多，请关闭其他连接后重试', HttpStatus.TOO_MANY_REQUESTS);
+    }
+    this.connectionsByUser.set(userId, current + 1);
+    this.connectionCount++;
 
     let closed = false;
-    let unsubscribe: () => Promise<void> = async () => undefined;
+    let setupFinished = false;
+    let cleanupStarted = false;
+    let unsubscribe: (() => Promise<void>) | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
 
+    const cleanup = async () => {
+      if (cleanupStarted) return;
+      cleanupStarted = true;
+      try {
+        if (unsubscribe) await unsubscribe();
+      } catch (error) {
+        this.logger.error(`Failed to close support subscription: ${String(error)}`);
+      } finally {
+        const remaining = (this.connectionsByUser.get(userId) ?? 1) - 1;
+        if (remaining > 0) this.connectionsByUser.set(userId, remaining);
+        else this.connectionsByUser.delete(userId);
+        this.connectionCount--;
+      }
+    };
     const close = () => {
       if (closed) return;
       closed = true;
       if (heartbeat) clearInterval(heartbeat);
-      void unsubscribe();
+      if (setupFinished) void cleanup();
     };
     request.once('close', close);
     response.once('close', close);
 
     try {
+      const channel = await getChannel();
+      if (closed) return;
       unsubscribe = await this.supportService.subscribe(channel, (message) => {
         if (!closed && !response.writableEnded) {
           response.write(`data: ${message}\n\n`);
         }
       });
-      if (closed) {
-        await unsubscribe();
-        return;
-      }
+      if (closed) return;
+      response.status(200);
+      response.setHeader('Content-Type', 'text/event-stream');
+      response.setHeader('Cache-Control', 'no-cache, no-store, no-transform');
+      response.setHeader('Connection', 'keep-alive');
+      response.setHeader('X-Accel-Buffering', 'no');
+      response.flushHeaders?.();
       // Only report the connection as ready after the Redis subscription is
       // active, otherwise the client can miss the first event while the
       // subscriber is still connecting.
       response.write('event: ready\ndata: {"type":"ready"}\n\n');
+      if (closed) return;
       heartbeat = setInterval(() => {
         if (!closed && !response.writableEnded) response.write(': heartbeat\n\n');
       }, 25000);
     } catch (error) {
       close();
       throw error;
+    } finally {
+      setupFinished = true;
+      if (closed) await cleanup();
     }
   }
 
