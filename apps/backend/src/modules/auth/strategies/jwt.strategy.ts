@@ -29,6 +29,11 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       throw new UnauthorizedException('账号已被停用');
     }
 
+    // Tokens issued before sessionVersion existed represent version zero.
+    if ((payload.sessionVersion ?? 0) !== user.sessionVersion) {
+      throw new UnauthorizedException('登录状态已失效，请重新登录');
+    }
+
     return user;
   }
 }

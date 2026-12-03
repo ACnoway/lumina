@@ -21,7 +21,7 @@ import {
   authPrimaryButtonClassName,
 } from "@/components/AuthLayout";
 import { apiClient } from "@/lib/api-client";
-import { fetchCurrentUser } from "@/lib/auth";
+import { clearAuth, fetchCurrentUser } from "@/lib/auth";
 import { formatPhoton, formatPhotonTruncated } from "@/lib/model-pricing";
 import { paymentsApi } from "@/lib/payments-api";
 import { walletApi } from "@/lib/wallet-api";
@@ -495,6 +495,10 @@ export default function ProfilePage() {
   const [transactionDetailError, setTransactionDetailError] = useState("");
   const [phoneDraft, setPhoneDraft] = useState("");
   const [phoneCode, setPhoneCode] = useState("");
+  const [reauthMethod, setReauthMethod] = useState<"password" | "email" | "sms">("password");
+  const [reauthPassword, setReauthPassword] = useState("");
+  const [reauthCode, setReauthCode] = useState("");
+  const [reauthSending, setReauthSending] = useState(false);
   const [phoneLoading, setPhoneLoading] = useState(false);
   const [phoneSending, setPhoneSending] = useState(false);
   const [phoneError, setPhoneError] = useState("");
@@ -678,7 +682,8 @@ export default function ProfilePage() {
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      setPasswordInfo("密码修改成功，请妥善保管新密码");
+      clearAuth();
+      router.replace("/login?security=updated");
     } catch (err: unknown) {
       setPasswordError(err instanceof Error ? err.message : "密码修改失败，请稍后重试");
     } finally {
@@ -712,20 +717,43 @@ export default function ProfilePage() {
       setPhoneError("请输入6位数字验证码");
       return;
     }
+    if (reauthMethod === "password" && !reauthPassword) {
+      setPhoneError("请输入当前密码");
+      return;
+    }
+    if (reauthMethod !== "password" && !/^\d{6}$/.test(reauthCode)) {
+      setPhoneError("请输入原有登录方式的6位验证码");
+      return;
+    }
     setPhoneLoading(true);
     try {
-      const user = await apiClient.patch<GetCurrentUserResponse["user"]>("/auth/me/phone", {
+      await apiClient.patch<GetCurrentUserResponse["user"]>("/auth/me/phone", {
         phone: phoneDraft.trim(),
         code: phoneCode,
+        reauthMethod,
+        ...(reauthMethod === "password" ? { currentPassword: reauthPassword } : { reauthCode }),
       });
-      setProfile((current) => current ? { ...current, user } : current);
-      setPhoneDraft("");
-      setPhoneCode("");
-      setPhoneInfo("手机号绑定成功");
+      clearAuth();
+      router.replace("/login?security=updated");
     } catch (err: unknown) {
       setPhoneError(err instanceof Error ? err.message : "手机号绑定失败");
     } finally {
       setPhoneLoading(false);
+    }
+  }
+
+  async function handleSendReauthCode() {
+    if (reauthMethod === "password") return;
+    setPhoneError("");
+    setPhoneInfo("");
+    setReauthSending(true);
+    try {
+      await apiClient.post("/auth/me/reauth/send-code", { method: reauthMethod });
+      setPhoneInfo("身份验证码已发送至原有登录方式");
+    } catch (err: unknown) {
+      setPhoneError(err instanceof Error ? err.message : "身份验证码发送失败");
+    } finally {
+      setReauthSending(false);
     }
   }
 
@@ -1097,8 +1125,21 @@ export default function ProfilePage() {
               </div>
               <div className="mt-6 border-t border-gray-100 pt-5">
                 <h3 className="font-medium text-gray-800">绑定或更换手机号</h3>
-                <p className="mt-1 text-sm text-gray-400">绑定后可以使用手机号密码或短信验证码登录，页面只展示脱敏手机号。</p>
+                <p className="mt-1 text-sm text-gray-400">请先验证原有登录方式。更换成功后需重新登录。</p>
                 <form onSubmit={handleBindPhone} className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+                  <select value={reauthMethod} onChange={(event) => { setReauthMethod(event.target.value as typeof reauthMethod); setReauthCode(""); setReauthPassword(""); }} disabled={phoneLoading || reauthSending} className={`${authInputClassName} sm:col-span-3`} aria-label="身份验证方式">
+                    <option value="password">验证当前密码</option>
+                    {profile.user.email && <option value="email">验证已绑定邮箱</option>}
+                    {profile.user.phone && profile.user.phoneVerifiedAt && <option value="sms">验证已绑定手机号</option>}
+                  </select>
+                  {reauthMethod === "password" ? (
+                    <input type="password" autoComplete="current-password" value={reauthPassword} onChange={(event) => setReauthPassword(event.target.value)} placeholder="当前密码" disabled={phoneLoading} className={`${authInputClassName} sm:col-span-3`} />
+                  ) : (
+                    <>
+                      <input type="text" inputMode="numeric" maxLength={6} value={reauthCode} onChange={(event) => setReauthCode(event.target.value)} placeholder="原有登录方式验证码" disabled={phoneLoading} className={`${authInputClassName} sm:col-span-2`} />
+                      <button type="button" onClick={() => void handleSendReauthCode()} disabled={phoneLoading || reauthSending} className="rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-600 disabled:opacity-50">{reauthSending ? "发送中…" : "发送身份验证码"}</button>
+                    </>
+                  )}
                   <input type="tel" value={phoneDraft} onChange={(event) => setPhoneDraft(event.target.value)} placeholder="手机号" disabled={phoneLoading || phoneSending} className={authInputClassName} />
                   <input type="text" inputMode="numeric" maxLength={6} value={phoneCode} onChange={(event) => setPhoneCode(event.target.value)} placeholder="短信验证码" disabled={phoneLoading} className={authInputClassName} />
                   <button type="button" onClick={() => void handleSendPhoneCode()} disabled={phoneLoading || phoneSending} className="rounded-lg border border-gray-200 px-3 py-2 text-sm font-medium text-gray-600 hover:border-blue-300 hover:text-blue-700 disabled:opacity-50">{phoneSending ? "发送中…" : "发送验证码"}</button>
@@ -1117,7 +1158,7 @@ export default function ProfilePage() {
                 </p>
                 <h2 className="mt-1 text-xl font-semibold tracking-tight">修改密码</h2>
                 <p className="mt-2 text-sm text-gray-400">
-                  修改密码前需要验证当前密码，新密码需包含字母和数字。
+                  修改密码前需要验证当前密码，新密码需包含字母和数字。修改后需重新登录。
                 </p>
               </div>
 

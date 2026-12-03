@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { apiClient } from '@/lib/api-client';
@@ -26,6 +26,12 @@ export default function LoginPage() {
   const [sendingCode, setSendingCode] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
+
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('security') === 'updated') {
+      setInfo('账号安全信息已更新，请重新登录');
+    }
+  }, []);
 
   function validateAccount(): boolean {
     if (!looksLikeAccount(account)) { setError('请输入有效的邮箱或手机号'); return false; }

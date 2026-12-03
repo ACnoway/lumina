@@ -16,7 +16,7 @@ import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { User } from '@prisma/client';
 import { LoginResponse, UserInfo } from '@lumina/shared';
-import { BindPhoneDto, BindPhoneSendCodeDto, LoginDto, PasswordLoginDto, RegisterDto, SendCodeDto } from './dto/auth.dto';
+import { BindPhoneDto, BindPhoneSendCodeDto, LoginDto, PasswordLoginDto, RegisterDto, SendCodeDto, SendReauthCodeDto } from './dto/auth.dto';
 import { toUserInfo } from './user-info';
 
 @Controller('auth')
@@ -121,7 +121,15 @@ export class AuthController {
 
   @Patch('me/phone')
   @UseGuards(JwtAuthGuard)
-  async bindPhone(@CurrentUser() user: User, @Body() dto: BindPhoneDto): Promise<UserInfo> {
-    return toUserInfo(await this.authService.bindPhone(user.id, dto.phone, dto.code));
+  async bindPhone(@CurrentUser() user: User, @Body() dto: BindPhoneDto, @Req() request: Request): Promise<UserInfo> {
+    return toUserInfo(await this.authService.bindPhone(user, dto.phone, dto.code, dto.reauthMethod, dto.currentPassword, dto.reauthCode, request.ip || 'unknown'));
+  }
+
+  @Post('me/reauth/send-code')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard)
+  async sendReauthCode(@CurrentUser() user: User, @Body() dto: SendReauthCodeDto, @Req() request: Request): Promise<{ message: string }> {
+    await this.authService.sendReauthCode(user, dto.method, request.ip || 'unknown');
+    return { message: '身份验证码已发送至原有登录方式' };
   }
 }

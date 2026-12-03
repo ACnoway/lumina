@@ -199,7 +199,10 @@ export class AuthService {
 
   private issueToken(user: User): { accessToken: string; user: User } {
     this.ensureActive(user);
-    const payload: { sub: string; email?: string; phone?: string } = { sub: user.id };
+    const payload: { sub: string; sessionVersion: number; email?: string; phone?: string } = {
+      sub: user.id,
+      sessionVersion: user.sessionVersion,
+    };
     if (user.email) payload.email = user.email;
     if (user.phone) payload.phone = user.phone;
     return { accessToken: this.jwtService.sign(payload), user };
@@ -283,10 +286,46 @@ export class AuthService {
     }
   }
 
-  async bindPhone(userId: string, phone: string, code: string): Promise<User> {
-    const normalized = normalizePhone(phone);
-    await this.verifySmsCode(normalized, code, 'bind');
-    return this.usersService.bindPhone(userId, normalized);
+  async sendReauthCode(user: User, method: 'email' | 'sms', ip: string): Promise<void> {
+    if (method === 'email' && user.email) return this.sendCode(user.email, 'login', ip);
+    if (method === 'sms' && user.phone && user.phoneVerifiedAt) return this.sendSmsCode(user.phone, 'login', ip);
+    throw new BadRequestException('该账号没有可用的对应验证方式');
+  }
+
+  async bindPhone(
+    user: User,
+    phone: string,
+    code: string,
+    method: 'password' | 'email' | 'sms',
+    currentPassword: string | undefined,
+    reauthCode: string | undefined,
+    ip: string,
+  ): Promise<User> {
+    if (await this.redis.isRateLimited(`auth:reauth:ip:${ip || 'unknown'}`, 50, 900) ||
+        await this.redis.isRateLimited(`auth:reauth:user:${user.id}`, 10, 900)) {
+      throw new BadRequestException('请求过于频繁，请稍后再试');
+    }
+    try {
+      if (method === 'password') {
+        if (!user.password || !currentPassword || !(await bcrypt.compare(currentPassword, user.password))) {
+          throw new BadRequestException('当前密码错误或账号未设置密码');
+        }
+      } else if (method === 'email' && user.email && reauthCode) {
+        await this.verifyCode(getEmailCodeKey(this.getEmailTarget(user.email), 'login'), reauthCode);
+      } else if (method === 'sms' && user.phone && user.phoneVerifiedAt && reauthCode) {
+        await this.verifySmsCode(user.phone, reauthCode, 'login');
+      } else {
+        throw new BadRequestException('该账号没有可用的对应验证方式');
+      }
+      const normalized = normalizePhone(phone);
+      await this.verifySmsCode(normalized, code, 'bind');
+      return await this.usersService.bindPhone(user.id, normalized, user.sessionVersion);
+    } catch (error) {
+      if (error instanceof UnauthorizedException && error.message === '验证码错误或已过期') {
+        throw new BadRequestException('验证码错误或已过期');
+      }
+      throw error;
+    }
   }
 
   async validateUser(userId: string): Promise<User | null> {

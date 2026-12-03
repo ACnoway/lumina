@@ -1,4 +1,4 @@
-import { IsEmail, IsIn, IsOptional, IsString, Length, MaxLength, Matches } from 'class-validator';
+import { IsEmail, IsIn, IsOptional, IsString, Length, MaxLength, Matches, ValidateIf } from 'class-validator';
 
 export class SendCodeDto {
   @IsOptional()
@@ -99,4 +99,22 @@ export class BindPhoneDto {
   @Length(6, 6, { message: '验证码必须是6位数字' })
   @Matches(/^\d{6}$/, { message: '验证码必须是6位数字' })
   code!: string;
+
+  @IsIn(['password', 'email', 'sms'], { message: '身份验证方式不合法' })
+  reauthMethod!: 'password' | 'email' | 'sms';
+
+  @ValidateIf((dto: BindPhoneDto) => dto.reauthMethod === 'password')
+  @IsString()
+  @Length(1, 72)
+  currentPassword?: string;
+
+  @ValidateIf((dto: BindPhoneDto) => dto.reauthMethod === 'email' || dto.reauthMethod === 'sms')
+  @IsString()
+  @Matches(/^\d{6}$/, { message: '身份验证码必须是6位数字' })
+  reauthCode?: string;
+}
+
+export class SendReauthCodeDto {
+  @IsIn(['email', 'sms'], { message: '身份验证方式不合法' })
+  method!: 'email' | 'sms';
 }

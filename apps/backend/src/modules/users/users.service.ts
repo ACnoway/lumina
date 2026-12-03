@@ -132,7 +132,7 @@ export class UsersService implements OnModuleInit {
     return user;
   }
 
-  async bindPhone(userId: string, phone: string): Promise<User> {
+  async bindPhone(userId: string, phone: string, sessionVersion: number): Promise<User> {
     const normalizedPhone = normalizePhone(phone);
     const current = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -142,10 +142,14 @@ export class UsersService implements OnModuleInit {
     if (current.status !== 'ACTIVE') throw new UnauthorizedException('当前账号不可执行此操作');
 
     try {
-      return await this.prisma.user.update({
-        where: { id: userId },
-        data: { phone: normalizedPhone, phoneVerifiedAt: new Date() },
+      const result = await this.prisma.user.updateMany({
+        where: { id: userId, status: 'ACTIVE', sessionVersion },
+        data: { phone: normalizedPhone, phoneVerifiedAt: new Date(), sessionVersion: { increment: 1 } },
       });
+      if (result.count !== 1) throw new UnauthorizedException('账号状态已变化，请重新登录');
+      const updated = await this.prisma.user.findUnique({ where: { id: userId } });
+      if (!updated) throw new NotFoundException('用户不存在');
+      return updated;
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw new ConflictException('该手机号已被使用');
@@ -165,6 +169,7 @@ export class UsersService implements OnModuleInit {
     currentPassword: string,
     newPassword: string,
     confirmPassword: string,
+    sessionVersion: number,
   ): Promise<void> {
     if (newPassword !== confirmPassword) {
       throw new BadRequestException('两次输入的新密码不一致');
@@ -176,7 +181,7 @@ export class UsersService implements OnModuleInit {
 
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, password: true, status: true },
+      select: { id: true, password: true, status: true, sessionVersion: true },
     });
 
     if (!user) {
@@ -185,6 +190,10 @@ export class UsersService implements OnModuleInit {
 
     if (user.status !== 'ACTIVE') {
       throw new UnauthorizedException('当前账号不可执行此操作');
+    }
+
+    if (user.sessionVersion !== sessionVersion) {
+      throw new UnauthorizedException('登录状态已失效，请重新登录');
     }
 
     if (!user.password) {
@@ -202,8 +211,9 @@ export class UsersService implements OnModuleInit {
         id: user.id,
         password: user.password,
         status: 'ACTIVE',
+        sessionVersion,
       },
-      data: { password: passwordHash },
+      data: { password: passwordHash, sessionVersion: { increment: 1 } },
     });
 
     if (result.count !== 1) {

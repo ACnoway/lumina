@@ -82,6 +82,7 @@ function createUser(overrides: Partial<User> = {}): User {
     phone: null,
     phoneVerifiedAt: null,
     password: null,
+    sessionVersion: 0,
     nickname: null,
     avatar: null,
     role: 'USER',
@@ -115,6 +116,7 @@ function createService(existingUser: User | null = null) {
   const users = {
     findByEmail: jest.fn().mockResolvedValue(existingUser),
     findByPhone: jest.fn().mockResolvedValue(existingUser),
+    bindPhone: jest.fn().mockResolvedValue(existingUser),
     create: jest.fn().mockImplementation(async (data: Partial<User>) =>
       createUser({
         email: data.email,
@@ -255,6 +257,7 @@ describe('AuthService login and registration', () => {
     expect(result.accessToken).toBe('jwt-token');
     expect(store.jwt.sign).toHaveBeenCalledWith({
       sub: 'user-1',
+      sessionVersion: 0,
       email: 'user@example.com',
     });
     await expect(store.redis.get('auth:code:login:user@example.com')).resolves.toBeNull();
@@ -394,5 +397,54 @@ describe('AuthService login and registration', () => {
     expect(store.redis.isRateLimited).toHaveBeenNthCalledWith(1, 'auth:password:rate:ip:192.0.2.10', 50, 900);
     expect(store.redis.isRateLimited).toHaveBeenNthCalledWith(2, expect.stringMatching(/^auth:password:rate:account:[a-f0-9]{64}$/), 10, 900);
     expect(store.users.findByEmail).not.toHaveBeenCalled();
+  });
+
+  it('requires existing credentials and passes the current version when binding a new phone', async () => {
+    const password = await bcrypt.hash('Password1', 4);
+    const user = createUser({ password, sessionVersion: 2 });
+    const store = createService(user);
+    await store.redis.set('auth:sms:code:bind:+8613800000000', '123456', 300);
+    await expect(store.service.bindPhone(user, '13800000000', '123456', 'password', 'wrong', undefined, '192.0.2.10'))
+      .rejects.toThrow('当前密码错误');
+    expect(store.users.bindPhone).not.toHaveBeenCalled();
+    await store.service.bindPhone(user, '13800000000', '123456', 'password', 'Password1', undefined, '192.0.2.10');
+    expect(store.users.bindPhone).toHaveBeenCalledWith(user.id, '+8613800000000', 2);
+  });
+
+  it('allows passwordless accounts to reauthenticate using an existing email code', async () => {
+    const user = createUser();
+    const store = createService(user);
+    await store.redis.set('auth:code:login:user@example.com', '654321', 300);
+    await store.redis.set('auth:sms:code:bind:+8613800000000', '123456', 300);
+    await store.service.bindPhone(user, '13800000000', '123456', 'email', undefined, '654321', '192.0.2.10');
+    expect(store.users.bindPhone).toHaveBeenCalledWith(user.id, '+8613800000000', 0);
+    await expect(store.redis.get('auth:code:login:user@example.com')).resolves.toBeNull();
+  });
+
+  it('sends reauthentication codes only to an existing verified account destination', async () => {
+    const user = createUser({ email: null, phone: '+8613900000000', phoneVerifiedAt: new Date() });
+    const store = createService(user);
+    await store.service.sendReauthCode(user, 'sms', '192.0.2.10');
+    expect(store.smsChannels.sendVerificationCode).toHaveBeenCalledWith('+8613900000000', expect.any(String), 'login');
+    await expect(store.service.sendReauthCode({ ...user, phoneVerifiedAt: null }, 'sms', '192.0.2.10'))
+      .rejects.toThrow('没有可用的对应验证方式');
+  });
+
+  it('allows a verified old phone to reauthenticate a new phone', async () => {
+    const user = createUser({ email: null, phone: '+8613900000000', phoneVerifiedAt: new Date() });
+    const store = createService(user);
+    await store.redis.set('auth:sms:code:login:+8613900000000', '654321', 300);
+    await store.redis.set('auth:sms:code:bind:+8613800000000', '123456', 300);
+    await store.service.bindPhone(user, '13800000000', '123456', 'sms', undefined, '654321', '192.0.2.10');
+    expect(store.users.bindPhone).toHaveBeenCalledWith(user.id, '+8613800000000', 0);
+  });
+
+  it('rejects a wrong identity code without treating the session as expired', async () => {
+    const user = createUser();
+    const store = createService(user);
+    await store.redis.set('auth:code:login:user@example.com', '654321', 300);
+    await expect(store.service.bindPhone(user, '13800000000', '123456', 'email', undefined, '000000', '192.0.2.10'))
+      .rejects.toMatchObject({ status: 400 });
+    expect(store.users.bindPhone).not.toHaveBeenCalled();
   });
 });

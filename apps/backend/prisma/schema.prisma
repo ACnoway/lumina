@@ -17,6 +17,7 @@ model User {
   phone     String?  @unique
   phoneVerifiedAt DateTime?
   password  String?  // bcrypt hashed, nullable for email-code login
+  sessionVersion Int @default(0)
   nickname  String?
   avatar    String?
   role      UserRole @default(USER)
