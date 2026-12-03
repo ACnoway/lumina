@@ -81,6 +81,8 @@ docker exec -w /app/apps/backend lumina-backend pnpm exec prisma migrate status
 
 生图结果单张最大 20 MiB；URL 下载和 Stability 图片响应需声明 PNG、JPEG 或 WebP 内容类型。OpenAI 兼容上游的 JSON 响应也有大小限制，超限或 Base64 格式错误会导致该次生图失败。
 
+若上游通过 URL 返回图片，须设置 `IMAGE_DOWNLOAD_ALLOWED_HOSTS` 为可信下载域名的逗号分隔列表，例如 `images.example.com,cdn.example.com`。只接受精确匹配的 HTTPS 主机，不跟随重定向，DNS 结果必须全部为公网地址。默认留空会拒绝 URL 下载；Base64 和 Stability 二进制响应不依赖此配置。更改 Compose 环境变量后需重建 backend 容器使其生效。
+
 聊天模型输入、输出单价均以光子/百万 token 配置，提示词优化使用同一单价；生图价格仍按张配置。实际费用四舍五入到 0.000001 光子，预扣至少 0.01 光子，结算可以使用未被其他请求预留的余额；余额不足时结算失败且不会扣成负数。输入和图片 token 为估算，不能保证预扣一定覆盖实际用量。
 
 升级到百万 token 计价时，版本化迁移会将已有 `CHAT` 模型输入/输出价格乘以 1000，保持原实际单价，不更改历史账单或 `IMAGE` 价格。迁移前备份数据库，并停止旧版前后端及正在处理的请求；完成迁移后一起启动新版服务，避免旧代码按新单位计费。若迁移因旧价格格式异常失败，修复数据后依据 Prisma 迁移状态处理，切勿手动重复乘价。

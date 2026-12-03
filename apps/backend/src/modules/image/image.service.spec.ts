@@ -10,6 +10,9 @@ import { SettingsService } from '../settings/settings.service';
 import axios from 'axios';
 import { createServer } from 'http';
 import { AddressInfo } from 'net';
+import { ConfigService } from '@nestjs/config';
+import { Agent } from 'https';
+import * as imageDownload from './safe-image-download';
 
 const imageModel = {
   id: 'model-1',
@@ -155,6 +158,7 @@ function createService() {
     minio as unknown as ObjectStorageService,
     queue as unknown as ImageQueueService,
     settings as unknown as SettingsService,
+    { get: jest.fn().mockReturnValue('example.test') } as unknown as ConfigService,
   );
 
   return { service, prisma, wallet, providers, minio, queue, adapter, settings, imageRecords };
@@ -575,21 +579,28 @@ describe('ImageService durable queue integration', () => {
     const get = jest.spyOn(axios, 'get').mockResolvedValue({
       data: Buffer.from('not an image'), headers: { 'content-type': 'text/html' },
     } as any);
+    const agent = jest.spyOn(imageDownload, 'createImageDownloadAgent').mockResolvedValue(new Agent());
     try {
       await expect((service as any).callOpenAIImage(
         { apiKey: 'key' }, 'model', 'prompt', { width: 1024, height: 1024 }, 'key',
       )).rejects.toThrow('图片类型不受支持');
       expect(get).toHaveBeenCalledWith('https://example.test/image', expect.objectContaining({
         maxContentLength: 20 * 1024 * 1024,
+        maxRedirects: 0,
+        proxy: false,
       }));
     } finally {
       post.mockRestore();
       get.mockRestore();
+      agent.mockRestore();
     }
   });
 
   it('aborts a real image download that exceeds the byte limit', async () => {
     const { service } = createService();
+    // The HTTPS/host policy is exercised separately; this test isolates Axios'
+    // response-size enforcement against a temporary local HTTP server.
+    const agent = jest.spyOn(imageDownload, 'createImageDownloadAgent').mockResolvedValue(new Agent());
     const server = createServer((request, response) => {
       if (request.method === 'POST') {
         const address = server.address() as AddressInfo;
@@ -609,6 +620,7 @@ describe('ImageService durable queue integration', () => {
       )).rejects.toThrow('maxContentLength');
     } finally {
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      agent.mockRestore();
     }
   }, 20000);
 

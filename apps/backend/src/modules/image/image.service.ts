@@ -21,6 +21,8 @@ import { randomUUID } from 'crypto';
 import { UploadedChatImage, validateChatImages } from '../chat/chat-image';
 import { estimateTextTokens } from '../chat/chat-context';
 import { MAX_PAID_UPSTREAM_DURATION_MS } from '../wallet/billing-constants';
+import { ConfigService } from '@nestjs/config';
+import { createImageDownloadAgent } from './safe-image-download';
 
 // 比例 → 尺寸映射
 const ASPECT_RATIO_SIZES: Record<string, { width: number; height: number }> = {
@@ -92,6 +94,7 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly objectStorageService: ObjectStorageService,
     private readonly imageQueueService: ImageQueueService,
     private readonly settingsService: SettingsService,
+    private readonly config: ConfigService,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -976,10 +979,17 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
 
     // 如果返回 URL，下载图片
     if (imageData.url) {
+      const httpsAgent = await createImageDownloadAgent(
+        imageData.url,
+        this.config.get<string>('IMAGE_DOWNLOAD_ALLOWED_HOSTS', ''),
+      );
       const imgResponse = await axios.get(imageData.url, {
         responseType: 'arraybuffer',
         timeout,
         maxContentLength: MAX_GENERATED_IMAGE_BYTES,
+        maxRedirects: 0,
+        proxy: false,
+        httpsAgent,
       });
       assertImageContentType(imgResponse.headers['content-type']);
       return {
