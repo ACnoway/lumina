@@ -5,6 +5,7 @@ import {
   IsInt,
   IsNumber,
   Min,
+  Max,
   MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -31,11 +32,12 @@ export class GetSessionsQueryDto {
   @Min(1, { message: '页码必须大于0' })
   page?: number = 1;
 
-  @ApiProperty({ description: '每页条数', default: 20, required: false })
+  @ApiProperty({ description: '每页条数', default: 20, maximum: 100, required: false })
   @IsOptional()
   @Type(() => Number)
   @IsInt({ message: '每页条数必须是整数' })
   @Min(1, { message: '每页条数必须大于0' })
+  @Max(100, { message: '每页条数不能超过100' })
   limit?: number = 20;
 }
 
@@ -47,11 +49,12 @@ export class GetMessagesQueryDto {
   @Min(1, { message: '页码必须大于0' })
   page?: number = 1;
 
-  @ApiProperty({ description: '每页条数', default: 50, required: false })
+  @ApiProperty({ description: '每页条数', default: 50, maximum: 100, required: false })
   @IsOptional()
   @Type(() => Number)
   @IsInt({ message: '每页条数必须是整数' })
   @Min(1, { message: '每页条数必须大于0' })
+  @Max(100, { message: '每页条数不能超过100' })
   limit?: number = 50;
 }
 

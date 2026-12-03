@@ -69,6 +69,10 @@ docker exec -w /app/apps/backend lumina-backend pnpm exec prisma migrate status
 - 登录 `/admin` 的“模型与供应商”配置页，在“对象存储（S3 兼容）”中填写 Endpoint、对外 Endpoint、Region、Bucket、Path-style 和密钥；保存前会验证已有 Bucket，不会自动创建
 - 数据库结构由 `apps/backend/prisma/migrations/` 版本化管理；旧 `db push` 数据库若与当前 schema 有差异，backend 会拒绝启动而不会自动改表
 
+新账号默认不赠送光子。确需启用注册赠额时，可设置 `INITIAL_BALANCE`；应同时评估批量注册和上游消费风险。现有 `.env` 中的值不会因升级自动改变。
+开发用 Compose 的 PostgreSQL、Redis 和 MinIO 端口仅绑定本机回环地址。
+供应商修改 Base URL 或 API 格式时需要重新填写 API Key；数据库中的供应商密钥仍以明文保存，应保护数据库及备份。
+
 ### 提示词优化模型
 
 登录管理后台后，进入“模型与供应商 → 提示词优化模型”，从已经配置并有可用聊天上游的 `CHAT` 平台模型中选择并保存。生图页面的“优化提示词”会通过该模型调用现有聊天适配器，并按实际 token 用量计费。

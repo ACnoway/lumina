@@ -2384,7 +2384,7 @@ export default function AdminPage() {
                           autoComplete="new-password"
                           required={!editingProviderId}
                           placeholder={
-                            editingProviderId ? "留空则保留当前密钥" : "sk-…"
+                            editingProviderId ? "修改地址或 API 格式时请重新填写" : "sk-…"
                           }
                           className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
                         />

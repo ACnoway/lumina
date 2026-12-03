@@ -25,6 +25,15 @@
 - 静态验证通过：共享类型、backend、frontend TypeScript 检查，Prisma schema 校验，改动 TypeScript 文件 ESLint（无错误；保留现有格式警告）及 `git diff --check`。本地未运行 Jest 或构建。
 - 动态验证未完成：提交 `08472bf` 已推送并由 `lch:/root/lumina` 拉取，远端 Prisma Client 生成成功；全量 `pnpm test` 运行近 16 分钟未返回结果，随后 SSH 服务不再发送 banner。按用户最新指示停止后续动态测试；该次全量测试不记为通过，真实支付沙箱联调仍未进行。
 
+## 第三阶段：资源限制和配置风险（2026 年 12 月 3 日）
+
+- 聊天会话、消息及生图历史分页每页最多 100 条，超过上限的请求返回验证错误。
+- 注册赠额默认改为 0；已有环境显式设置的 `INITIAL_BALANCE` 不受影响。若主动启用赠额，仍需结合业务控制批量注册和监控消费。
+- 开发 Compose 的 PostgreSQL、Redis、MinIO 端口只绑定 `127.0.0.1`。
+- 更新供应商 Base URL 或 API 格式时必须显式重新填写 API Key，避免将已保存的密钥静默发送到新地址。供应商密钥仍明文存储，本项只解决地址变更时的密钥复用，数据库及备份泄露风险尚未解决。
+- 本地静态验证：backend 和 frontend TypeScript `--noEmit`、改动的 backend TypeScript 文件 ESLint（无错误）以及 `git diff --check` 通过。本机 pnpm 自动安装因符号链接权限失败，类型与 lint 检查直接调用现有依赖完成。
+- 以下原始发现继续保留作为审查基线；除本节明确列出的部分外，其他剩余风险仍待修复。
+
 ## 严重
 
 ### 生产部署接受公开的默认凭据和配置加密密钥

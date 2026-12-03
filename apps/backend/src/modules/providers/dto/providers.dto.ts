@@ -101,7 +101,7 @@ export class UpdateProviderDto {
   supportsStreaming?: boolean;
 
   @ApiProperty({
-    description: '配置信息；apiKey 可选，省略时保留原密钥',
+    description: '配置信息；更改 Base URL 或 API 格式时必须重新填写 apiKey',
     required: false,
   })
   @IsOptional()

@@ -96,7 +96,7 @@ export class UsersService implements OnModuleInit {
     password?: string;
     role?: UserRole;
   }): Promise<User> {
-    const initialBalance = parseFloat(this.config.get<string>('INITIAL_BALANCE', '10.00'));
+    const initialBalance = parseFloat(this.config.get<string>('INITIAL_BALANCE', '0'));
 
     const account = data.email || data.phone || 'unknown';
     this.logger.log(`Creating user ${account} with initial photon balance ${initialBalance}`);

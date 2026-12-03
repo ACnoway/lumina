@@ -90,11 +90,12 @@ describe('provider configuration validation', () => {
     expect(provider.create).not.toHaveBeenCalled();
   });
 
-  it('merges provider edits with the persisted API key', async () => {
+  it('retains the stored key only when the endpoint and API format stay unchanged', async () => {
     const provider = {
       findUnique: jest.fn().mockResolvedValue({
         id: 'provider-1',
         name: 'example-provider',
+        apiFormat: 'openai_chat',
         config: validProviderConfig,
       }),
       update: jest.fn().mockResolvedValue({ id: 'provider-1' }),
@@ -109,7 +110,7 @@ describe('provider configuration validation', () => {
 
     await service.updateProvider('provider-1', {
       config: {
-        baseUrl: 'https://api.example.com/v2',
+        timeout: 60000,
       },
     });
 
@@ -118,9 +119,25 @@ describe('provider configuration validation', () => {
       data: {
         config: {
           ...validProviderConfig,
-          baseUrl: 'https://api.example.com/v2',
+          timeout: 60000,
         },
       },
+    });
+
+    await expect(service.updateProvider('provider-1', {
+      config: { baseUrl: 'https://other.example.com/v1' },
+    })).rejects.toThrow('必须重新填写 API Key');
+    await expect(service.updateProvider('provider-1', {
+      apiFormat: 'anthropic_messages',
+    })).rejects.toThrow('必须重新填写 API Key');
+    expect(provider.update).toHaveBeenCalledTimes(1);
+
+    await service.updateProvider('provider-1', {
+      config: { baseUrl: 'https://other.example.com/v1', apiKey: 'new-key' },
+    });
+    expect(provider.update).toHaveBeenLastCalledWith({
+      where: { id: 'provider-1' },
+      data: { config: { ...validProviderConfig, baseUrl: 'https://other.example.com/v1', apiKey: 'new-key' } },
     });
   });
 });

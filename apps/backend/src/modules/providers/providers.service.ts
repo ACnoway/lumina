@@ -276,6 +276,16 @@ export class ProvidersService {
       assertValidProviderConfig(nextConfig);
     }
 
+    // Adapters can use different default endpoints for each API format. Never
+    // silently send the stored credential to a newly selected endpoint.
+    const oldConfig = provider.config as Record<string, unknown>;
+    const endpointChanged = data.config?.baseUrl !== undefined &&
+      data.config.baseUrl !== oldConfig?.baseUrl;
+    const formatChanged = data.apiFormat !== undefined && data.apiFormat !== provider.apiFormat;
+    if ((endpointChanged || formatChanged) && !data.config?.apiKey) {
+      throw new BadRequestException('更改供应商地址或 API 格式时必须重新填写 API Key');
+    }
+
     if (data.name && data.name !== provider.name) {
       const exists = await this.prisma.provider.findUnique({
         where: { name: data.name },
