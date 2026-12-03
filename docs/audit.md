@@ -32,6 +32,7 @@
 - 开发 Compose 的 PostgreSQL、Redis、MinIO 端口只绑定 `127.0.0.1`。
 - 更新供应商 Base URL 或 API 格式时必须显式重新填写 API Key，避免将已保存的密钥静默发送到新地址。供应商密钥仍明文存储，本项只解决地址变更时的密钥复用，数据库及备份泄露风险尚未解决。
 - 本地静态验证：backend 和 frontend TypeScript `--noEmit`、改动的 backend TypeScript 文件 ESLint（无错误）以及 `git diff --check` 通过。本机 pnpm 自动安装因符号链接权限失败，类型与 lint 检查直接调用现有依赖完成。
+- 远端验证：`lch:/root/lumina` 拉取代码提交 `98ae9bd` 后，供应商配置定向 Jest 测试 1 套 9 项通过。未运行全量测试、构建或部署。
 - 以下原始发现继续保留作为审查基线；除本节明确列出的部分外，其他剩余风险仍待修复。
 
 ## 严重
