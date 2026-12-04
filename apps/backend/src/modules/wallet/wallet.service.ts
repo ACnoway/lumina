@@ -100,6 +100,18 @@ export class WalletService {
     return wallet;
   }
 
+  /** Preliminary admission check. Actual consumption must still reserve funds. */
+  async assertAvailableBalance(userId: string, amount: number): Promise<void> {
+    if (!Number.isFinite(amount) || amount <= 0) throw new BadRequestException('检查金额必须大于0');
+    await this.withWalletLock(userId, async () => {
+      const wallet = await this.getWallet(userId);
+      const available = new Decimal(wallet.balance.toString()).minus(await this.getReservedAmount(userId));
+      if (available.lessThan(amount)) {
+        throw new BadRequestException(`余额不足，当前可用余额: ${Decimal.max(available, 0).toFixed(2)} 光子`);
+      }
+    });
+  }
+
   /**
    * 预扣 - 第一阶段：锁定金额但不扣减数据库余额
    * @param userId 用户ID

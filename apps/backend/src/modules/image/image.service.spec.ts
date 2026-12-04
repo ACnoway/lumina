@@ -118,11 +118,15 @@ function createService() {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       update: jest.fn(),
       findMany: jest.fn(),
-      count: jest.fn(),
+      count: jest.fn().mockResolvedValue(0),
     },
     imageGenerationImage,
+    $executeRaw: jest.fn().mockResolvedValue(1),
+    $transaction: jest.fn(),
   };
+  prisma.$transaction.mockImplementation(async (callback) => callback(prisma));
   const wallet = {
+    assertAvailableBalance: jest.fn().mockResolvedValue(undefined),
     preDeduct: jest.fn(),
     refund: jest.fn(),
     settle: jest.fn(),
@@ -165,6 +169,25 @@ function createService() {
 }
 
 describe('ImageService durable queue integration', () => {
+  it('rejects insufficient funds or a full queue before storing a reference image', async () => {
+    const { service, prisma, providers, minio, wallet } = createService();
+    providers.getPlatformModelByName.mockResolvedValue({ ...imageModel, supportsReferenceImage: true });
+    wallet.assertAvailableBalance.mockRejectedValueOnce(new Error('余额不足'));
+    await expect(service.createImageTask('user-1', { prompt: 'edit', model: 'image-model' }, referenceImage)).rejects.toThrow('余额不足');
+    expect(minio.upload).not.toHaveBeenCalled();
+    prisma.imageGeneration.count.mockResolvedValue(5);
+    await expect(service.createImageTask('user-1', { prompt: 'edit', model: 'image-model' }, referenceImage)).rejects.toThrow('已达上限');
+    expect(minio.upload).not.toHaveBeenCalled();
+  });
+
+  it('cleans up a reference when the quota fills concurrently after upload', async () => {
+    const { service, prisma, providers, minio, queue } = createService();
+    providers.getPlatformModelByName.mockResolvedValue({ ...imageModel, supportsReferenceImage: true });
+    prisma.imageGeneration.count.mockResolvedValueOnce(4).mockResolvedValueOnce(5);
+    await expect(service.createImageTask('user-1', { prompt: 'edit', model: 'image-model' }, referenceImage)).rejects.toThrow('已达上限');
+    expect(minio.delete).toHaveBeenCalledWith(minio.upload.mock.calls[0][0]);
+    expect(queue.enqueue).not.toHaveBeenCalled();
+  });
   it('rejects references on models without the capability before storage or billing', async () => {
     const { service, prisma, minio, wallet } = createService();
     await expect(service.createImageTask('user-1', { prompt: 'edit', model: 'image-model' }, referenceImage)).rejects.toThrow('不支持参考图');

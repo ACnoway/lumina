@@ -39,6 +39,38 @@ function createService() {
 }
 
 describe('ChatService', () => {
+  it('checks available balance before uploading chat attachments', async () => {
+    const prisma = { chatSession: { findUnique: jest.fn().mockResolvedValue({ id: 'session-1', userId: 'user-1' }) }, chatMessage: { create: jest.fn() } };
+    const wallet = { assertAvailableBalance: jest.fn().mockRejectedValue(new Error('余额不足')) };
+    const providers = { getPlatformModelByName: jest.fn().mockResolvedValue({ type: 'CHAT', isActive: true, supportsVision: true }) };
+    const storage = { upload: jest.fn() };
+    const service = new ChatService(prisma as any, wallet as any, providers as any, {} as any, storage as any);
+    const image = { buffer: Buffer.from('89504e470d0a1a0a', 'hex'), size: 8, mimetype: 'image/png', originalname: 'test.png' };
+    await expect(service.sendMessageStream('user-1', { sessionId: 'session-1', model: 'chat', content: 'hi' }, [image], {} as any))
+      .rejects.toThrow('余额不足');
+    expect(storage.upload).not.toHaveBeenCalled();
+    expect(prisma.chatMessage.create).not.toHaveBeenCalled();
+  });
+
+  it('removes the new message and uploaded attachment if the full reservation fails', async () => {
+    const message = { id: 'message-1', role: 'USER', content: 'hi', attachments: [] };
+    const prisma = {
+      chatSession: { findUnique: jest.fn().mockResolvedValue({ id: 'session-1', userId: 'user-1', title: 'existing' }) },
+      chatMessage: { count: jest.fn().mockResolvedValue(1), create: jest.fn().mockResolvedValue(message), findMany: jest.fn().mockResolvedValue([message]), delete: jest.fn().mockResolvedValue({}) },
+    };
+    const wallet = { assertAvailableBalance: jest.fn(), preDeduct: jest.fn().mockRejectedValue(new Error('余额不足')) };
+    const providers = {
+      getPlatformModelByName: jest.fn().mockResolvedValue({ type: 'CHAT', isActive: true, supportsVision: true, pricing: {} }),
+      resolveUpstream: jest.fn().mockResolvedValue({ provider: { config: {}, apiFormat: 'openai_compatible' }, upstreamModel: { upstreamModelId: 'upstream' } }),
+    };
+    const storage = { upload: jest.fn().mockResolvedValue(undefined), delete: jest.fn().mockResolvedValue(undefined) };
+    const service = new ChatService(prisma as any, wallet as any, providers as any, { createAdapter: jest.fn() } as any, storage as any);
+    const image = { buffer: Buffer.from('89504e470d0a1a0a', 'hex'), size: 8, mimetype: 'image/png', originalname: 'test.png' };
+    await expect(service.sendMessageStream('user-1', { sessionId: 'session-1', model: 'chat', content: 'hi' }, [image], {} as any))
+      .rejects.toThrow('余额不足');
+    expect(prisma.chatMessage.delete).toHaveBeenCalledWith({ where: { id: 'message-1' } });
+    expect(storage.delete).toHaveBeenCalledWith(storage.upload.mock.calls[0][0]);
+  });
   it('estimates context usage from model metadata without routing an upstream', async () => {
     const prisma = {
       chatSession: {
@@ -80,7 +112,7 @@ describe('ChatService', () => {
         findMany: jest.fn().mockResolvedValue([userMessage]),
       },
     };
-    const wallet = { preDeduct: jest.fn(), settle: jest.fn(), refund: jest.fn() };
+    const wallet = { assertAvailableBalance: jest.fn(), preDeduct: jest.fn(), settle: jest.fn(), refund: jest.fn() };
     const providers = {
       getPlatformModelByName: jest.fn().mockResolvedValue({ type: 'CHAT', isActive: true, pricing: { input: 0, output: 100 } }),
       resolveUpstream: jest.fn().mockResolvedValue({ provider: { config: {}, apiFormat: 'openai_compatible' }, upstreamModel: { upstreamModelId: 'upstream', maxTokens: 3000 }, recordResult: jest.fn() }),
@@ -108,7 +140,7 @@ describe('ChatService', () => {
         findMany: jest.fn().mockResolvedValue([userMessage]),
       },
     };
-    const wallet = { preDeduct: jest.fn(), settle: jest.fn(), refund: jest.fn() };
+    const wallet = { assertAvailableBalance: jest.fn(), preDeduct: jest.fn(), settle: jest.fn(), refund: jest.fn() };
     const recordResult = jest.fn().mockRejectedValue(new Error('redis unavailable'));
     const providers = {
       getPlatformModelByName: jest.fn().mockResolvedValue({
@@ -148,7 +180,7 @@ describe('ChatService', () => {
         findMany: jest.fn().mockResolvedValue([userMessage]),
       },
     };
-    const wallet = { preDeduct: jest.fn(), settle: jest.fn(), refund: jest.fn() };
+    const wallet = { assertAvailableBalance: jest.fn(), preDeduct: jest.fn(), settle: jest.fn(), refund: jest.fn() };
     const recordResult = jest.fn().mockResolvedValue(undefined);
     const providers = {
       getPlatformModelByName: jest.fn().mockResolvedValue({ type: 'CHAT', isActive: true, pricing: { input: 100, output: 100 } }),

@@ -18,6 +18,7 @@ import { randomUUID } from 'crypto';
 import { UploadedChatImage, validateChatImages } from './chat-image';
 import { calculateTokenCost } from '../wallet/token-cost';
 import { MAX_PAID_UPSTREAM_DURATION_MS } from '../wallet/billing-constants';
+import { createWithinUserQuota, MAX_CHAT_SESSIONS_PER_USER } from '../resource-quota';
 import {
   estimateContextMessageTokens,
   estimateTextTokens,
@@ -58,13 +59,16 @@ export class ChatService {
    * 创建会话
    */
   async createSession(userId: string, title?: string) {
-    const session = await this.prisma.chatSession.create({
-      data: {
-        userId,
-        title: title || '新对话',
-      },
-      select: { id: true, userId: true, title: true, createdAt: true, updatedAt: true },
-    });
+    const session = await createWithinUserQuota(this.prisma, userId, 'chat-sessions', MAX_CHAT_SESSIONS_PER_USER,
+      (tx) => tx.chatSession.count({ where: { userId } }),
+      (tx) => tx.chatSession.create({
+        data: {
+          userId,
+          title: title || '新对话',
+        },
+        select: { id: true, userId: true, title: true, createdAt: true, updatedAt: true },
+      }),
+    );
 
     this.logger.log(`创建会话: userId=${userId}, sessionId=${session.id}`);
     return session;
@@ -514,6 +518,9 @@ export class ChatService {
       throw new BadRequestException('当前模型未启用图片识别，请在模型配置中开启识图能力');
     }
 
+    // This is only an early check; the full calculated charge is reserved later.
+    await this.walletService.assertAvailableBalance(userId, 0.01);
+
     // ---- 2. 统计现有消息数（用于判断是否需要自动标题） ----
     const existingCount = await this.prisma.chatMessage.count({
       where: { sessionId: session.id },
@@ -618,11 +625,19 @@ export class ChatService {
       `预扣: userId=${userId}, key=${idempotencyKey}, estimated=${preDeductAmount}`,
     );
 
-    await this.walletService.preDeduct(
-      userId,
-      preDeductAmount,
-      idempotencyKey,
-    );
+    try {
+      await this.walletService.preDeduct(userId, preDeductAmount, idempotencyKey);
+    } catch (error) {
+      // Admission does not reserve funds. If the full reservation loses a race
+      // or is insufficient, remove the message and its newly uploaded objects.
+      try {
+        await this.prisma.chatMessage.delete({ where: { id: userMessage.id } });
+        await Promise.all(storedImages.map(({ objectKey }) => this.objectStorage.delete(objectKey).catch(() => undefined)));
+      } catch (cleanupError) {
+        this.logger.warn(`预扣失败后清理消息失败: ${String(cleanupError)}`);
+      }
+      throw error;
+    }
 
     // ---- 10. 设置 SSE 响应头 ----
     res.setHeader('Content-Type', 'text/event-stream');

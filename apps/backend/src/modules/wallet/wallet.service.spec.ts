@@ -139,6 +139,14 @@ function createWalletService(store: ReturnType<typeof createTestStore>) {
 }
 
 describe('WalletService reservations', () => {
+  it('checks available balance after existing reservations without creating another one', async () => {
+    const store = createTestStore();
+    const service = createWalletService(store);
+    await service.preDeduct('user-1', 9, 'first');
+    await expect(service.assertAvailableBalance('user-1', 1)).resolves.toBeUndefined();
+    await expect(service.assertAvailableBalance('user-1', 1.01)).rejects.toThrow('余额不足');
+    expect(store.redis.setPreDeductCalls).toBe(1);
+  });
   it('only creates one reservation for 100 concurrent calls with the same key', async () => {
     const store = createTestStore();
     const service = createWalletService(store);

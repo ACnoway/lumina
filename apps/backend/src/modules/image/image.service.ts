@@ -23,6 +23,7 @@ import { estimateTextTokens } from '../chat/chat-context';
 import { MAX_PAID_UPSTREAM_DURATION_MS } from '../wallet/billing-constants';
 import { ConfigService } from '@nestjs/config';
 import { createImageDownloadAgent } from './safe-image-download';
+import { createWithinUserQuota, MAX_ACTIVE_IMAGE_TASKS_PER_USER } from '../resource-quota';
 
 // 比例 → 尺寸映射
 const ASPECT_RATIO_SIZES: Record<string, { width: number; height: number }> = {
@@ -270,6 +271,14 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
     const pricing = (platformModel.pricing as any) || {};
     const perImagePrice = this.normalizeImagePrice(pricing.perImage, data.model);
 
+    // Early rejection avoids storing reference images for accounts that cannot
+    // currently afford even one image. The worker still reserves each charge.
+    await this.walletService.assertAvailableBalance(userId, perImagePrice);
+    const activeWhere: Prisma.ImageGenerationWhereInput = { userId, status: { in: ['PENDING', 'PROCESSING'] } };
+    if (await this.prisma.imageGeneration.count({ where: activeWhere }) >= MAX_ACTIVE_IMAGE_TASKS_PER_USER) {
+      throw new BadRequestException(`未完成的生图任务已达上限（${MAX_ACTIVE_IMAGE_TASKS_PER_USER}），请稍后重试`);
+    }
+
     // 先保存参考图，再写入任务；任务创建失败时清理对象，排队失败则保留历史。
     const referenceImageKey = referenceImage
       ? `images/references/${userId}/${randomUUID()}.${referenceImage.mimetype.split('/')[1]}`
@@ -281,31 +290,34 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
           referenceImageKey, referenceImage.buffer, referenceImage.size, referenceImage.mimetype,
         );
       }
-      task = await this.prisma.imageGeneration.create({
-        data: {
-          userId,
-          prompt: data.prompt,
-          originalPrompt: data.originalPrompt || null,
-          negativePrompt: data.negativePrompt || null,
-          referenceImageKey,
-          referenceImageMimeType: referenceImage?.mimetype || null,
-          referenceImageSize: referenceImage?.size || null,
-          model: data.model,
-          provider: '', // 异步处理时填充
-          status: 'PENDING',
-          parameters: {
-            aspectRatio: data.aspectRatio || '1:1',
-            perImagePrice,
-            imageCount,
-            retryCount: 0,
+      task = await createWithinUserQuota(this.prisma, userId, 'image-tasks', MAX_ACTIVE_IMAGE_TASKS_PER_USER,
+        (tx) => tx.imageGeneration.count({ where: activeWhere }),
+        (tx) => tx.imageGeneration.create({
+          data: {
+            userId,
+            prompt: data.prompt,
+            originalPrompt: data.originalPrompt || null,
+            negativePrompt: data.negativePrompt || null,
+            referenceImageKey,
+            referenceImageMimeType: referenceImage?.mimetype || null,
+            referenceImageSize: referenceImage?.size || null,
+            model: data.model,
+            provider: '', // 异步处理时填充
+            status: 'PENDING',
+            parameters: {
+              aspectRatio: data.aspectRatio || '1:1',
+              perImagePrice,
+              imageCount,
+              retryCount: 0,
+            },
+            images: {
+              create: Array.from({ length: imageCount }, (_, sequence) => ({
+                sequence,
+              })),
+            },
           },
-          images: {
-            create: Array.from({ length: imageCount }, (_, sequence) => ({
-              sequence,
-            })),
-          },
-        },
-      });
+        }),
+      );
     } catch (error) {
       if (referenceImageKey) {
         await this.objectStorageService.delete(referenceImageKey).catch((cleanupError: unknown) => {
