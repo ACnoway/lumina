@@ -28,6 +28,9 @@ describeDatabase('concurrent resource quotas', () => {
       (tx) => tx.chatSession.create({ data: { userId } }),
     )));
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(3);
+    for (const result of results) {
+      if (result.status === 'rejected') expect(result.reason.message).toContain('会话数量已达上限');
+    }
     expect(await prisma.chatSession.count({ where: { userId } })).toBe(3);
   }, 30000);
 
@@ -39,6 +42,9 @@ describeDatabase('concurrent resource quotas', () => {
       (tx) => tx.imageGeneration.create({ data: { userId, prompt: 'test', model: 'test', provider: '' } }),
     )));
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(3);
+    for (const result of results) {
+      if (result.status === 'rejected') expect(result.reason.message).toContain('未完成的生图任务已达上限');
+    }
     expect(await prisma.imageGeneration.count({ where })).toBe(3);
   }, 30000);
 });
