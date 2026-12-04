@@ -115,7 +115,7 @@ describe('ChatService', () => {
     const wallet = { assertAvailableBalance: jest.fn(), preDeduct: jest.fn(), settle: jest.fn(), refund: jest.fn() };
     const providers = {
       getPlatformModelByName: jest.fn().mockResolvedValue({ type: 'CHAT', isActive: true, pricing: { input: 0, output: 100 } }),
-      resolveUpstream: jest.fn().mockResolvedValue({ provider: { config: {}, apiFormat: 'openai_compatible' }, upstreamModel: { upstreamModelId: 'upstream', maxTokens: 3000 }, recordResult: jest.fn() }),
+      resolveUpstream: jest.fn().mockResolvedValue({ provider: { config: {}, apiFormat: 'openai_compatible' }, upstreamModel: { upstreamModelId: 'upstream', maxTokens: 3000 }, recordResult: jest.fn().mockResolvedValue(undefined) }),
     };
     const adapter = { chatStream: jest.fn(async (_request: ChatRequest, callbacks: StreamCallbacks) => {
       callbacks.onContent?.('hello');
