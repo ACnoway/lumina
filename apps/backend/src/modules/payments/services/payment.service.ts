@@ -4,7 +4,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import {
   PaymentChannel,
   PaymentChannelType,
@@ -40,6 +40,7 @@ import {
   ListPaymentOrdersQueryDto,
 } from '../dto/payment.dto';
 import { ConfigService } from '@nestjs/config';
+import { createWithinUserQuota, MAX_PENDING_PAYMENT_ORDERS_PER_USER } from '../../resource-quota';
 
 @Injectable()
 export class PaymentService {
@@ -103,32 +104,45 @@ export class PaymentService {
       this.rethrowChannelError(error);
     }
 
+    if (await this.redis.isRateLimited(`payment:channel:create:${usable!.channel.id}`, 60, 60)) {
+      throw new BadRequestException('支付渠道请求过于频繁，请稍后重试');
+    }
+
     const rate = new Decimal((await this.settingsService.getCurrencySettings()).photonPerCny.toString());
     const photonAmount = amount.times(rate).toDecimalPlaces(6);
     const orderNo = this.orderNo();
-    const order = await this.prisma.paymentOrder.create({
-      data: {
-        orderNo,
-        userId: user.id,
-        channelId: usable!.channel.id,
-        channelConfigVersion: usable!.channel.configVersion,
-        channelType: usable!.channel.type,
-        paymentMethod,
-        // Kept only for backwards-compatible database/API snapshots. The
-        // selected channel's adapter replaces it after creating the action.
-        scene: PaymentScene.WEB,
-        amount,
-        currency: 'CNY',
-        photonAmount,
-        photonPerCny: rate,
-        subject: dto.subject?.trim() || 'Lumina 光子充值',
-        status: PaymentOrderStatus.CREATED,
-        expireAt: new Date(Date.now() + 30 * 60 * 1000),
-        clientIp,
-        idempotencyKey,
-      },
-      include: { channel: true },
-    });
+    const order = await createWithinUserQuota(this.prisma, user.id, 'payment-orders', MAX_PENDING_PAYMENT_ORDERS_PER_USER,
+      (tx) => tx.paymentOrder.count({
+        where: {
+          userId: user.id,
+          status: { in: [PaymentOrderStatus.CREATED, PaymentOrderStatus.PENDING] },
+          paidAt: null,
+          OR: [{ expireAt: null }, { expireAt: { gt: new Date() } }],
+        },
+      }),
+      (tx) => tx.paymentOrder.create({
+        data: {
+          orderNo,
+          userId: user.id,
+          channelId: usable!.channel.id,
+          channelConfigVersion: usable!.channel.configVersion,
+          channelType: usable!.channel.type,
+          paymentMethod,
+          // Kept for backwards-compatible database/API snapshots.
+          scene: PaymentScene.WEB,
+          amount,
+          currency: 'CNY',
+          photonAmount,
+          photonPerCny: rate,
+          subject: dto.subject?.trim() || 'Lumina 光子充值',
+          status: PaymentOrderStatus.CREATED,
+          expireAt: new Date(Date.now() + 30 * 60 * 1000),
+          clientIp,
+          idempotencyKey,
+        },
+        include: { channel: true },
+      }),
+    );
 
     const notifyUrl = `${this.publicBaseUrl()}/payments/notify/${encodeURIComponent(usable!.channel.id)}`;
     const returnUrl = this.config.get<string>('PAYMENT_RETURN_URL') || `${this.publicBaseUrl()}/profile`;
@@ -274,6 +288,9 @@ export class PaymentService {
     if (await this.redis.isRateLimited(`payment:resume:${userId}`, 10, 60)) {
       throw new BadRequestException('恢复支付过于频繁，请稍后重试');
     }
+    if (await this.redis.isRateLimited(`payment:channel:create:${order.channelId}`, 60, 60)) {
+      throw new BadRequestException('支付渠道请求过于频繁，请稍后重试');
+    }
 
     let result: PaymentCreateResult;
     try {
@@ -348,11 +365,19 @@ export class PaymentService {
     }
     // Reuse the persisted status while another request is querying the same
     // order or has queried it recently; callbacks remain independent.
-    if (!await this.redis.setNX(`payment:sync:order:${order.id}`, '1', 10)) {
+    const syncLockKey = `payment:sync:order:${order.id}`;
+    const syncLockToken = randomUUID();
+    if (!await this.redis.setNX(syncLockKey, syncLockToken, 10)) {
       return this.serializeOrder(order);
     }
     const { adapter, config } = await this.channels.getById(order.channelId, order.channelConfigVersion);
     if (!adapter.queryPayment) throw new BadRequestException('当前渠道不支持主动查询');
+    if (await this.redis.isRateLimited(`payment:channel:sync:${order.channelId}`, 120, 60)) {
+      await this.redis.releaseLock(syncLockKey, syncLockToken).catch((error: unknown) => {
+        this.logger.warn(`释放订单查单限制失败: ${error instanceof Error ? error.message : 'unknown'}`);
+      });
+      throw new BadRequestException('支付渠道查询过于频繁，请稍后重试');
+    }
     let result: PaymentQueryResult;
     try {
       result = await adapter.queryPayment({ orderNo: order.orderNo, providerTradeNo: order.providerTradeNo ?? undefined }, config);

@@ -52,7 +52,7 @@ function createService() {
       findFirst: jest.fn(),
       findUnique: jest.fn(),
       findMany: jest.fn(),
-      count: jest.fn(),
+      count: jest.fn().mockResolvedValue(0),
       create: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),
@@ -63,7 +63,10 @@ function createService() {
       update: jest.fn(),
       updateMany: jest.fn(),
     },
+    $executeRaw: jest.fn().mockResolvedValue(1),
+    $transaction: jest.fn(),
   };
+  prisma.$transaction.mockImplementation(async (callback) => callback(prisma));
   const walletService = { recharge: jest.fn() };
   const adapter = {
     createPayment: jest.fn(),
@@ -87,6 +90,7 @@ function createService() {
   const redis = {
     isRateLimited: jest.fn().mockResolvedValue(false),
     setNX: jest.fn().mockResolvedValue(true),
+    releaseLock: jest.fn().mockResolvedValue(true),
   };
   const service = new PaymentService(
     prisma as unknown as PrismaService,
@@ -119,7 +123,7 @@ describe('PaymentService', () => {
     prisma.paymentOrder.findFirst.mockResolvedValue(order);
     redis.setNX.mockResolvedValue(false);
     await expect(service.syncOrder(order.userId, order.orderNo)).resolves.toMatchObject({ status: 'PENDING' });
-    expect(redis.setNX).toHaveBeenCalledWith(`payment:sync:order:${order.id}`, '1', 10);
+    expect(redis.setNX).toHaveBeenCalledWith(`payment:sync:order:${order.id}`, expect.any(String), 10);
     expect(adapter.queryPayment).not.toHaveBeenCalled();
   });
 
@@ -132,12 +136,54 @@ describe('PaymentService', () => {
     expect(adapter.queryPayment).not.toHaveBeenCalled();
   });
 
+  it('enforces the pending order quota before creating an order', async () => {
+    const { service, prisma, adapter } = createService();
+    prisma.paymentOrder.findFirst.mockResolvedValue(null);
+    prisma.paymentOrder.count.mockResolvedValue(5);
+    await expect(service.createPayment({ id: 'user-1' } as never, { amount: '10', paymentMethod: 'ALIPAY' }, 'new'))
+      .rejects.toThrow('待支付订单已达上限');
+    expect(prisma.paymentOrder.create).not.toHaveBeenCalled();
+    expect(adapter.createPayment).not.toHaveBeenCalled();
+  });
+
+  it('enforces the shared channel quota before creating an order', async () => {
+    const { service, prisma, redis, adapter } = createService();
+    prisma.paymentOrder.findFirst.mockResolvedValue(null);
+    redis.isRateLimited.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await expect(service.createPayment({ id: 'user-1' } as never, { amount: '10', paymentMethod: 'ALIPAY' }, 'new'))
+      .rejects.toThrow('支付渠道请求过于频繁');
+    expect(redis.isRateLimited).toHaveBeenNthCalledWith(2, 'payment:channel:create:channel-1', 60, 60);
+    expect(prisma.paymentOrder.create).not.toHaveBeenCalled();
+    expect(adapter.createPayment).not.toHaveBeenCalled();
+  });
+
+  it('enforces the shared channel sync quota and releases the per-order cooldown', async () => {
+    const { service, prisma, redis, adapter } = createService();
+    const order = makeOrder();
+    prisma.paymentOrder.findFirst.mockResolvedValue(order);
+    redis.isRateLimited.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await expect(service.syncOrder(order.userId, order.orderNo)).rejects.toThrow('支付渠道查询过于频繁');
+    expect(redis.isRateLimited).toHaveBeenNthCalledWith(2, 'payment:channel:sync:channel-1', 120, 60);
+    expect(redis.releaseLock).toHaveBeenCalledWith(`payment:sync:order:${order.id}`, redis.setNX.mock.calls[0][1]);
+    expect(adapter.queryPayment).not.toHaveBeenCalled();
+  });
+
   it('limits regenerated payment actions before reaching the provider', async () => {
     const { service, prisma, adapter, redis } = createService();
     const order = { ...makeOrder(), metadata: null };
     prisma.paymentOrder.findFirst.mockResolvedValue(order);
     redis.isRateLimited.mockResolvedValue(true);
     await expect(service.resumePayment(order.userId, order.orderNo)).rejects.toThrow('恢复支付过于频繁');
+    expect(adapter.createPayment).not.toHaveBeenCalled();
+  });
+
+  it('applies the same shared channel quota when regenerating an action', async () => {
+    const { service, prisma, adapter, redis } = createService();
+    const order = { ...makeOrder(), metadata: null };
+    prisma.paymentOrder.findFirst.mockResolvedValue(order);
+    redis.isRateLimited.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await expect(service.resumePayment(order.userId, order.orderNo)).rejects.toThrow('支付渠道请求过于频繁');
+    expect(redis.isRateLimited).toHaveBeenNthCalledWith(2, 'payment:channel:create:channel-1', 60, 60);
     expect(adapter.createPayment).not.toHaveBeenCalled();
   });
 
@@ -738,7 +784,8 @@ describe('PaymentService', () => {
   });
 
   it('requires a matching server-side Epay query before crediting submit.php callbacks', async () => {
-    const { service, prisma, walletService, adapter, channels } = createService();
+    const { service, prisma, walletService, adapter, channels, redis } = createService();
+    redis.isRateLimited.mockResolvedValue(true);
     const order = makeOrder();
     channels.getNotificationCandidates.mockResolvedValue([{
       channel: order.channel,
@@ -781,6 +828,7 @@ describe('PaymentService', () => {
       providerTradeNo: 'T-submit',
     }, { createEndpoint: 'submit.php', pid: '10001' });
     expect(walletService.recharge).toHaveBeenCalledTimes(1);
+    expect(redis.isRateLimited).not.toHaveBeenCalled();
   });
 
   it('does not credit a submit.php callback if server-side Epay query does not confirm payment', async () => {
