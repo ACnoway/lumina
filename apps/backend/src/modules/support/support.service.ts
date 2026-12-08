@@ -51,7 +51,7 @@ type ConversationRecord = Prisma.SupportConversationGetPayload<{
   include: typeof conversationInclude;
 }>;
 
-type MessageRecord = Prisma.SupportMessageGetPayload<{}>;
+type MessageRecord = Prisma.SupportMessageGetPayload<Record<string, never>>;
 
 export interface SupportAuditContext {
   ipAddress?: string;

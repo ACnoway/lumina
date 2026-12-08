@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { chatApi } from "@/lib/chat-api";
 import type { ChatSession, ChatMessage, ChatModel, ChatContextUsage } from "@/lib/chat-types";
 import { getStoredUser } from "@/lib/auth";
+import { readBrowserStorage, writeBrowserStorage } from "@/lib/browser-storage";
 import AppHeader from "@/components/AppHeader";
 import Sidebar from "./components/Sidebar";
 import MessageList from "./components/MessageList";
@@ -149,7 +150,7 @@ function ChatPageContent() {
       const list = await chatApi.getChatModels();
       setModels(list);
       // 从 localStorage 恢复上次选择的模型
-      const saved = localStorage.getItem(MODEL_STORAGE_KEY);
+      const saved = readBrowserStorage(MODEL_STORAGE_KEY);
       if (saved && list.some((m) => m.name === saved)) {
         setSelectedModel(saved);
       } else if (list.length > 0) {
@@ -239,7 +240,7 @@ function ChatPageContent() {
     setSelectedModel(modelName);
     setContextUsage(null);
     setContextError(false);
-    localStorage.setItem(MODEL_STORAGE_KEY, modelName);
+    writeBrowserStorage(MODEL_STORAGE_KEY, modelName);
   }
 
   async function handleCompactContext() {
@@ -401,10 +402,13 @@ function ChatPageContent() {
         const msg = err instanceof Error ? err.message : "发送失败";
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === tempAiMsg.id ? { ...m, content: `[错误] ${msg}` } : m,
+            m.id === tempAiMsg.id ? { ...m, content: m.content ? `${m.content}\n\n[错误] ${msg}` : `[错误] ${msg}` } : m,
           ),
         );
         setError(msg);
+        // The server may have completed and charged after the connection dropped.
+        void loadBalance();
+        void loadSessions();
       } finally {
         setSending(false);
         abortRef.current = null;

@@ -8,6 +8,7 @@ import type {
 } from "@lumina/shared";
 import AppHeader from "@/components/AppHeader";
 import { supportApi } from "@/lib/support-api";
+import { appendSupportMessage, mergeSupportMessages } from "@/lib/support-messages";
 
 const statusLabels: Record<SupportConversationStatus, string> = {
   WAITING_FOR_AGENT: "等待客服",
@@ -27,13 +28,6 @@ function formatDate(value: string): string {
   }).format(new Date(value));
 }
 
-function appendMessage(current: SupportMessageDto[], message: SupportMessageDto) {
-  if (current.some((item) => item.id === message.id)) return current;
-  return [...current, message].sort(
-    (left, right) => new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime(),
-  );
-}
-
 export default function SupportPage() {
   const [conversation, setConversation] = useState<SupportConversationDto | null>(null);
   const [messages, setMessages] = useState<SupportMessageDto[]>([]);
@@ -47,7 +41,7 @@ export default function SupportPage() {
 
   const loadMessages = useCallback(async () => {
     const result = await supportApi.getMessages(1, 100);
-    setMessages(result.messages);
+    setMessages((current) => mergeSupportMessages(result.messages, current));
     await supportApi.markRead();
   }, []);
 
@@ -73,9 +67,11 @@ export default function SupportPage() {
 
   useEffect(() => {
     let cancelled = false;
+    let activeController: AbortController | null = null;
     async function consumeEvents() {
       while (!cancelled) {
         const controller = new AbortController();
+        activeController = controller;
         const timeoutId = window.setTimeout(() => controller.abort(), SSE_CONNECT_TIMEOUT_MS);
         try {
           for await (const event of supportApi.events(controller.signal)) {
@@ -88,7 +84,7 @@ export default function SupportPage() {
             }
             if ("conversation" in event && event.conversation) setConversation(event.conversation);
             if (event.type === "message") {
-              setMessages((current) => appendMessage(current, event.message));
+              setMessages((current) => appendSupportMessage(current, event.message));
               if (event.message.senderType === "ADMIN") {
                 void supportApi.markRead()
                   .then((result) => setConversation(result.conversation))
@@ -109,12 +105,14 @@ export default function SupportPage() {
         } finally {
           window.clearTimeout(timeoutId);
           controller.abort();
+          if (activeController === controller) activeController = null;
         }
       }
     }
     void consumeEvents();
     return () => {
       cancelled = true;
+      activeController?.abort();
     };
   }, [loadMessages]);
 
@@ -147,7 +145,7 @@ export default function SupportPage() {
     setError("");
     try {
       const result = await supportApi.sendMessage(trimmed);
-      setMessages((current) => appendMessage(current, result.message));
+      setMessages((current) => appendSupportMessage(current, result.message));
       setConversation(result.conversation);
       setContent("");
     } catch (sendError) {

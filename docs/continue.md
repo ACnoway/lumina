@@ -1,8 +1,8 @@
 # Lumina 续开发交接
 
-> 更新日期：2026-10-22
+> 以下交接记录主要截至 2026-10-22，后续进展与验证请参见 [项目进度](progress.md)及当前代码。
 > 本轮：用户端 UI 风格统一与附件入口优化已完成；`061ce8d`、`99356a8` 均先推送再由 `lch:/root/lumina` 拉取。最新前端 lint/类型检查/构建、20 项浏览器检查及完整隔离 E2E 通过，未部署生产。细节及版本范围见 [UI 优化](ui-polish.md)。以下保留已有模块交接记录。
-> 最新代码提交：创蓝短信排障 `1f6fdb7`。
+> 当时的短信排障代码提交：`1f6fdb7`。
 > 验证：远程短信专项 3 个套件 / 30 项、后端全量 28 个套件 / 150 项、前后端构建、隔离 E2E 及前端 API 代理检查通过。测试资源已清理；生产容器不变，生产模板仍需调整。
 
 ## 最新排障：创蓝注册短信（2026-10-22）
@@ -131,7 +131,7 @@ Lumina 是一个 pnpm + Turborepo 单体仓库：Next.js App Router 前端、Nes
 
 详细的功能范围、API 和限制见 `docs/progress.md`；已知风险见 `docs/known-issues.md`。
 
-## 最新验证基线
+## 历史验证基线
 
 以下命令已在当前依赖目录执行成功：
 
@@ -151,7 +151,7 @@ Set-Location ..\frontend
 
 当前机器安装的是 pnpm 11，而仓库固定 pnpm 8.15.0。根级 `pnpm lint`、`pnpm test` 和 `pnpm build` 会因既有 `node_modules` 与 pnpm 版本不匹配而在执行任务前中止；不要为了绕过它删除或重建当前依赖目录。若要做完整根级验证，应先在干净环境使用 pnpm 8.15.0 与 lockfile 安装依赖。
 
-后端的 `lint` 脚本带有 `--fix`，不是只读检查；运行前先确认工作区干净，避免意外改写大量 CRLF 文件。
+根级和后端的 `lint` 是只读检查；需要自动修复时使用显式的 `lint:fix`。
 
 ## 当前外部环境阻塞
 
@@ -176,10 +176,9 @@ Set-Location ..\frontend
 
 ## 本次修复：管理员账户自动初始化 ✓
 
-服务启动时读取 `ADMIN_EMAIL`，不存在时自动创建 `ADMIN` 账户和钱包；
-`ADMIN_PASSWORD` 以 bcrypt 哈希保存。若配置邮箱已经存在但仍是 `USER`，
-启动时会修复为 `ADMIN`，已有管理员角色不会被降级。Docker Compose 已将
-管理员配置传递给 backend，并新增 3 个初始化单元测试。
+服务启动时读取 `ADMIN_EMAIL`，不存在且已配置 `ADMIN_PASSWORD` 时创建 `ADMIN` 账户和钱包；
+密码以 bcrypt 哈希保存。已有普通用户不会自动提权，确认邮箱归属后需通过
+在仓库根目录通过 `pnpm --filter backend admin:promote -- <email>` 显式提升；详见[安全配置与轮换](security-operations.md)。
 
 ## 本次模块：平台模型结构化计费表单 ✓
 

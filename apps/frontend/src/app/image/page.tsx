@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { ImageStatus, ImageTaskDto, PlatformModelDto } from '@lumina/shared';
 import { ApiError } from '@/lib/api-client';
+import { readBrowserStorage, removeBrowserStorage, writeBrowserStorage } from '@/lib/browser-storage';
 import { imageApi, type ImageTaskResponse } from '@/lib/image-api';
 import { formatImageModelPricing, formatPhoton } from '@/lib/model-pricing';
 import { walletApi } from '@/lib/wallet-api';
@@ -244,7 +245,7 @@ export default function ImagePage() {
           setTask(currentTask);
 
           if (currentTask.status === 'SUCCESS') {
-            localStorage.removeItem(ACTIVE_TASK_STORAGE_KEY);
+            removeBrowserStorage(ACTIVE_TASK_STORAGE_KEY);
             setNotice('图片生成完成');
             setPolling(false);
             void loadBalance();
@@ -253,7 +254,7 @@ export default function ImagePage() {
           }
 
           if (currentTask.status === 'FAILED') {
-            localStorage.removeItem(ACTIVE_TASK_STORAGE_KEY);
+            removeBrowserStorage(ACTIVE_TASK_STORAGE_KEY);
             setError(currentTask.errorMessage || '图片生成失败，请稍后重试');
             setPolling(false);
             void loadBalance();
@@ -262,7 +263,7 @@ export default function ImagePage() {
           }
         } catch (pollError) {
           if (runId !== pollRunRef.current) return;
-          localStorage.removeItem(ACTIVE_TASK_STORAGE_KEY);
+          removeBrowserStorage(ACTIVE_TASK_STORAGE_KEY);
           setError(getErrorMessage(pollError, '查询生图任务失败'));
           setPolling(false);
           return;
@@ -291,7 +292,7 @@ export default function ImagePage() {
         if (cancelled) return;
 
         setModels(availableModels);
-        const savedModel = localStorage.getItem(MODEL_STORAGE_KEY);
+        const savedModel = readBrowserStorage(MODEL_STORAGE_KEY);
         const nextModel =
           savedModel && availableModels.some((model) => model.name === savedModel)
             ? savedModel
@@ -308,7 +309,7 @@ export default function ImagePage() {
     void loadBalance();
     void loadHistory();
 
-    const activeTaskId = localStorage.getItem(ACTIVE_TASK_STORAGE_KEY);
+    const activeTaskId = readBrowserStorage(ACTIVE_TASK_STORAGE_KEY);
     if (activeTaskId) {
       void pollTask(activeTaskId);
     }
@@ -327,7 +328,7 @@ export default function ImagePage() {
       if (referenceImage) setNotice('已移除参考图：所选模型不支持参考图');
       setReferenceImage(null);
     }
-    localStorage.setItem(MODEL_STORAGE_KEY, modelName);
+    writeBrowserStorage(MODEL_STORAGE_KEY, modelName);
   }
 
   function handleReferenceImage(file?: File) {
@@ -383,7 +384,7 @@ export default function ImagePage() {
         }, referenceImage || undefined),
       );
       setTask(createdTask);
-      localStorage.setItem(ACTIVE_TASK_STORAGE_KEY, createdTask.id);
+      writeBrowserStorage(ACTIVE_TASK_STORAGE_KEY, createdTask.id);
       void loadBalance();
       await pollTask(createdTask.id);
     } catch (generateError) {
@@ -406,11 +407,14 @@ export default function ImagePage() {
   }
 
   function handleHistorySelect(historyTask: ImageTask) {
+    // Invalidate any earlier request before displaying another history item.
+    pollRunRef.current += 1;
+    setPolling(false);
     setError('');
     setNotice('');
     setTask(historyTask);
     if (historyTask.status === 'PENDING' || historyTask.status === 'PROCESSING') {
-      localStorage.setItem(ACTIVE_TASK_STORAGE_KEY, historyTask.id);
+      writeBrowserStorage(ACTIVE_TASK_STORAGE_KEY, historyTask.id);
       void pollTask(historyTask.id);
     }
   }

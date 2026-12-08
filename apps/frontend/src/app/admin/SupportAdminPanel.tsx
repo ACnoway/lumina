@@ -7,6 +7,7 @@ import type {
   SupportMessageDto,
 } from "@lumina/shared";
 import { supportApi } from "@/lib/support-api";
+import { appendSupportMessage, createSupportRequestGuard, mergeSupportMessages } from "@/lib/support-messages";
 
 const statusLabels: Record<SupportConversationStatus, string> = {
   WAITING_FOR_AGENT: "等待客服",
@@ -35,13 +36,6 @@ function displayName(conversation: SupportConversationDto): string {
   return conversation.user.nickname || conversation.user.email || conversation.user.phone || "未命名客户";
 }
 
-function appendMessage(current: SupportMessageDto[], message: SupportMessageDto) {
-  if (current.some((item) => item.id === message.id)) return current;
-  return [...current, message].sort(
-    (left, right) => new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime(),
-  );
-}
-
 export default function SupportAdminPanel({ onUnreadCountChange }: SupportAdminPanelProps) {
   const [conversations, setConversations] = useState<SupportConversationDto[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -61,6 +55,7 @@ export default function SupportAdminPanel({ onUnreadCountChange }: SupportAdminP
   const [realtimeState, setRealtimeState] = useState<"connecting" | "connected" | "fallback">("connecting");
   const selectedIdRef = useRef<string | null>(null);
   const conversationsRequestRef = useRef(0);
+  const messagesRequestRef = useRef(createSupportRequestGuard());
   const reconnectDelayRef = useRef(1500);
 
   const selectedConversation = useMemo(
@@ -106,14 +101,21 @@ export default function SupportAdminPanel({ onUnreadCountChange }: SupportAdminP
   }, [applyUnreadCount, keyword, status, unread]);
 
   const loadMessages = useCallback(async (conversationId: string) => {
+    const requestId = messagesRequestRef.current.start();
     setLoadingMessages(true);
     try {
       const result = await supportApi.getAdminMessages(conversationId, 1, 100);
-      setMessages(result.messages);
+      if (!messagesRequestRef.current.isCurrent(requestId) || selectedIdRef.current !== conversationId) return;
+      // Keep events received while the snapshot was in flight.
+      setMessages((current) => mergeSupportMessages(result.messages, current, conversationId));
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "加载客服消息失败");
+      if (messagesRequestRef.current.isCurrent(requestId) && selectedIdRef.current === conversationId) {
+        setError(loadError instanceof Error ? loadError.message : "加载客服消息失败");
+      }
     } finally {
-      setLoadingMessages(false);
+      if (messagesRequestRef.current.isCurrent(requestId) && selectedIdRef.current === conversationId) {
+        setLoadingMessages(false);
+      }
     }
   }, []);
 
@@ -127,9 +129,12 @@ export default function SupportAdminPanel({ onUnreadCountChange }: SupportAdminP
   }, []);
 
   useEffect(() => {
+    const requestCounter = messagesRequestRef;
     selectedIdRef.current = selectedId;
+    setMessages([]);
     if (selectedId) void loadMessages(selectedId);
-    else setMessages([]);
+    else setLoadingMessages(false);
+    return () => { requestCounter.current.invalidate(); };
   }, [loadMessages, selectedId]);
 
   useEffect(() => {
@@ -149,9 +154,11 @@ export default function SupportAdminPanel({ onUnreadCountChange }: SupportAdminP
 
   useEffect(() => {
     let cancelled = false;
+    let activeController: AbortController | null = null;
     async function consumeEvents() {
       while (!cancelled) {
         const controller = new AbortController();
+        activeController = controller;
         const timeoutId = window.setTimeout(() => controller.abort(), SSE_CONNECT_TIMEOUT_MS);
         try {
           for await (const event of supportApi.adminEvents(controller.signal)) {
@@ -168,7 +175,7 @@ export default function SupportAdminPanel({ onUnreadCountChange }: SupportAdminP
               void loadConversations().catch(() => undefined);
             }
             if (event.type === "message" && event.message.conversationId === selectedIdRef.current) {
-              setMessages((current) => appendMessage(current, event.message));
+              setMessages((current) => appendSupportMessage(current, event.message));
             }
           }
         } catch {
@@ -183,12 +190,14 @@ export default function SupportAdminPanel({ onUnreadCountChange }: SupportAdminP
         } finally {
           window.clearTimeout(timeoutId);
           controller.abort();
+          if (activeController === controller) activeController = null;
         }
       }
     }
     void consumeEvents();
     return () => {
       cancelled = true;
+      activeController?.abort();
     };
   }, [loadConversations, loadMessages]);
 
@@ -213,13 +222,17 @@ export default function SupportAdminPanel({ onUnreadCountChange }: SupportAdminP
 
   async function sendReply() {
     if (!selectedId || !draft.trim() || sending || selectedConversation?.status === "CLOSED") return;
+    const conversationId = selectedId;
+    const content = draft.trim();
     setSending(true);
     setError("");
     try {
-      const result = await supportApi.sendAdminMessage(selectedId, draft.trim());
-      setMessages((current) => appendMessage(current, result.message));
+      const result = await supportApi.sendAdminMessage(conversationId, content);
+      if (selectedIdRef.current === conversationId) {
+        setMessages((current) => appendSupportMessage(current, result.message));
+        setDraft((current) => current.trim() === content ? "" : current);
+      }
       updateConversation(result.conversation);
-      setDraft("");
     } catch (sendError) {
       setError(sendError instanceof Error ? sendError.message : "发送回复失败");
     } finally {
@@ -307,6 +320,8 @@ export default function SupportAdminPanel({ onUnreadCountChange }: SupportAdminP
                 type="button"
                 key={item.id}
                 onClick={() => {
+                  if (selectedIdRef.current !== item.id) setMessages([]);
+                  selectedIdRef.current = item.id;
                   setSelectedId(item.id);
                   setSelectedConversationSnapshot(item);
                 }}

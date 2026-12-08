@@ -9,7 +9,7 @@
     "start": "turbo run start",
     "lint": "turbo run lint",
     "lint:fix": "turbo run lint:fix",
-    "test": "turbo run test",
+    "test": "turbo run test && node tests/support-messages.mjs",
     "test:auth-storage": "node tests/auth-storage.mjs",
     "clean": "turbo run clean && rm -rf node_modules",
     "backend:dev": "pnpm --filter backend dev",

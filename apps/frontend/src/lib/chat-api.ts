@@ -133,46 +133,40 @@ export const chatApi = {
       throw new Error(err.message || `请求失败: ${res.status}`);
     }
 
-    const reader = res.body!.getReader();
+    if (!res.body) throw new Error('聊天连接没有返回数据流，请在历史记录中确认结果');
+    const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-
-      // 按行分割，最后一条可能不完整
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data: ')) continue;
-
-        const json = trimmed.slice(6);
-        if (!json) continue;
-
-        try {
-          yield JSON.parse(json) as SSEEvent;
-        } catch {
-          // JSON 解析失败，跳过
-        }
+    function parseLine(line: string): SSEEvent | null {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data: ')) return null;
+      try {
+        return JSON.parse(trimmed.slice(6)) as SSEEvent;
+      } catch {
+        return null;
       }
     }
 
-    // 处理 buffer 中剩余数据
-    const trimmed = buffer.trim();
-    if (trimmed.startsWith('data: ')) {
-      const json = trimmed.slice(6);
-      if (json) {
-        try {
-          yield JSON.parse(json) as SSEEvent;
-        } catch {
-          // 忽略
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+        if (done && buffer) lines.push(buffer);
+
+        for (const line of lines) {
+          const event = parseLine(line);
+          if (!event) continue;
+          yield event;
+          if (event.type === 'done' || event.type === 'error') return;
         }
+        if (done) break;
       }
+      throw new Error('聊天连接意外中断，请在历史记录中确认结果和余额');
+    } finally {
+      await reader.cancel().catch(() => undefined);
     }
   },
 };
