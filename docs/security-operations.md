@@ -78,3 +78,9 @@ pnpm --filter backend providers:rotate-key
 ## HTTPS 入口
 
 默认 Compose 保持 HTTP 入口，便于由自有反向代理终止 TLS。需限制源站入口只接受受信代理的流量。也可以启用可选的 `docker-compose.https.yml` 覆盖：挂载包含 `fullchain.pem` 和 `privkey.pem` 的目录，通过 `TLS_CERTIFICATE_DIR` 指定目录，再额外加载该 Compose 文件。启用后 Nginx 提供 HTTPS，并将 HTTP 重定向到 HTTPS。
+
+## 请求限流边界
+
+认证、支付等接口有各自的 Redis 限流规则，但当前 `ThrottlerModule` 的 100 次/分钟配置没有注册全局 guard，不能当作全站限流使用。部署时应在可信入口配置适合实际流量的限流；启用应用级全局限流前，需要评估代理 IP、支付回调、轮询和多实例共享计数，避免误伤正常请求。
+
+生图队列的阻塞读取使用独立 Redis 连接，普通请求和任务入队不会等待空队列的阻塞读取超时。多实例仍须共用同一个 Redis。

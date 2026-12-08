@@ -5,6 +5,7 @@ import { createClient, RedisClientType } from 'redis';
 @Injectable()
 export class RedisService implements OnModuleInit, OnModuleDestroy {
   private client!: RedisClientType;
+  private queueClient!: RedisClientType;
 
   constructor(private configService: ConfigService) {}
 
@@ -21,11 +22,24 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       console.error('Redis Client Error', err);
     });
 
-    await this.client.connect();
+    this.queueClient = this.client.duplicate();
+    this.queueClient.on('error', (err) => {
+      console.error('Redis queue client error', err);
+    });
+
+    try {
+      await this.client.connect();
+      await this.queueClient.connect();
+    } catch (error) {
+      if (this.queueClient.isOpen) await this.queueClient.disconnect();
+      if (this.client.isOpen) await this.client.disconnect();
+      throw error;
+    }
   }
 
   async onModuleDestroy() {
-    await this.client.disconnect();
+    if (this.queueClient.isOpen) await this.queueClient.disconnect();
+    if (this.client.isOpen) await this.client.disconnect();
   }
 
   getClient(): RedisClientType {
@@ -256,7 +270,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    * 返回 null 表示在 timeout 秒内没有新任务。
    */
   async brPopLPush(source: string, destination: string, timeout: number): Promise<string | null> {
-    return this.client.brPopLPush(source, destination, timeout);
+    return this.queueClient.brPopLPush(source, destination, timeout);
   }
 
   /**
