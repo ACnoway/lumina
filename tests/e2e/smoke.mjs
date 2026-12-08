@@ -933,9 +933,9 @@ async function main() {
     form.append('referenceImage', new Blob([bytes], { type: mimeType }), 'reference.png');
     return form;
   }
-  async function postReference(form, expectedStatus, token = userToken) {
+  async function postReference(form, expectedStatus, token = userToken, requestKey) {
     const response = await fetch(`${baseUrl}/image/generate`, {
-      method: 'POST', headers: authHeaders(token), body: form,
+      method: 'POST', headers: { ...authHeaders(token), ...(requestKey ? { 'Idempotency-Key': requestKey } : {}) }, body: form,
     });
     const body = await response.json();
     assert(response.status === expectedStatus, `reference upload expected ${expectedStatus}, got ${response.status}: ${JSON.stringify(body)}`);
@@ -956,7 +956,16 @@ async function main() {
   const duplicateReference = referenceForm();
   duplicateReference.append('referenceImage', new Blob([validPng], { type: 'image/png' }), 'second.png');
   await postReference(duplicateReference, 400);
-  const referenceTask = await postReference(referenceForm(), 201);
+  const referenceRequestKey = 'e2e_reference_request_0123456789';
+  const referenceTask = await postReference(referenceForm(), 201, userToken, referenceRequestKey);
+  const replayedReference = await postReference(referenceForm(), 201, userToken, referenceRequestKey);
+  assert(replayedReference.id === referenceTask.id, 'repeated multipart request created another task');
+  const recoveredReference = await requestAuth(userToken, `/image/requests/${referenceRequestKey}`);
+  assert(recoveredReference.data.id === referenceTask.id, 'request lookup did not recover the original task');
+  await requestAuth(adminToken, `/image/requests/${referenceRequestKey}`, {}, [404]);
+  const conflictingReference = referenceForm();
+  conflictingReference.set('prompt', 'a different request');
+  await postReference(conflictingReference, 409, userToken, referenceRequestKey);
   const completedReference = await pollImageTask(userToken, referenceTask.id);
   assert(completedReference.originalPrompt === 'original edit request' && completedReference.negativePrompt === 'blurry', 'multipart optional prompts were not preserved');
   assert(completedReference.referenceImage?.mimeType === 'image/png', 'reference MIME type missing from task');
@@ -1017,6 +1026,36 @@ async function main() {
       `history image ${index} URL returned an empty response`,
     );
   }
+
+  // Include a completed upload whose database row has not yet been written.
+  const storageClient = new Minio.Client({
+    endPoint: process.env.E2E_MINIO_ENDPOINT || '127.0.0.1',
+    port: Number(process.env.E2E_MINIO_PORT || 9000),
+    useSSL: false,
+    accessKey: process.env.E2E_MINIO_ACCESS_KEY || 'lumina_e2e_minio',
+    secretKey: process.env.E2E_MINIO_SECRET_KEY || 'lumina_e2e_minio_secret',
+    pathStyle: true,
+  });
+  const migrationBucket = 'lumina-images-migrated';
+  if (!(await storageClient.bucketExists(migrationBucket))) await storageClient.makeBucket(migrationBucket, 'us-east-1');
+  const unreferencedKey = `chat/e2e-unreferenced-${Date.now()}`;
+  await storageClient.putObject('lumina-images', unreferencedKey, validPng, validPng.length, { 'Content-Type': 'image/png' });
+  await requestAuth(adminToken, '/admin/settings/object-storage', {
+    method: 'PATCH',
+    body: {
+      endpoint: 'http://minio:9000', publicEndpoint: 'http://127.0.0.1:9000', region: 'us-east-1',
+      bucket: migrationBucket, forcePathStyle: true, accessKey: 'lumina_e2e_minio',
+      secretKey: 'lumina_e2e_minio_secret', isActive: true,
+    },
+  });
+  const migrated = await storageClient.statObject(migrationBucket, unreferencedKey);
+  const retained = await storageClient.statObject('lumina-images', unreferencedKey);
+  assert(migrated.size === validPng.length && retained.size === validPng.length, 'migration lost an unreferenced or source object');
+  assert(migrated.metaData?.['content-type'] === 'image/png', 'migration lost object content type');
+  const migratedHistory = await requestAuth(userToken, '/image/history');
+  const migratedImage = migratedHistory.data.items.find((item) => item.id === imageTask.data.id);
+  assert(migratedImage?.images?.[0]?.imageUrl, 'migrated image URL missing');
+  assert((await fetch(migratedImage.images[0].imageUrl)).ok, 'migrated image URL is inaccessible');
 
   const userLedgerAfterUsage = await requestAuth(userToken, '/wallet/transactions?limit=50');
   assert(
