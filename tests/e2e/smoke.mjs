@@ -233,12 +233,12 @@ async function main() {
       method: 'POST',
       body: { email: unregisteredEmail },
     },
-    [400],
+    [200],
   );
   const adminLogin = await sendCodeAndLogin(adminEmail);
   const userLogin = await registerAndLogin(userEmail, 'E2E User');
   const adminToken = adminLogin.data.accessToken;
-  const userToken = userLogin.data.accessToken;
+  let userToken = userLogin.data.accessToken;
 
   assert(adminToken && userToken, 'login did not return access tokens');
   assert(adminLogin.data.user.role === 'ADMIN', 'configured admin did not receive ADMIN role');
@@ -292,8 +292,12 @@ async function main() {
   const bindPhone = `+86139${String(Date.now()).slice(-8)}`;
   await requestAuth(userToken, '/auth/phone/send-code', { method: 'POST', body: { phone: bindPhone } });
   const bindCode = await waitForMockSmsCode(bindPhone);
-  const boundUser = await requestAuth(userToken, '/auth/me/phone', { method: 'PATCH', body: { phone: bindPhone, code: bindCode } });
+  const boundUser = await requestAuth(userToken, '/auth/me/phone', {
+    method: 'PATCH',
+    body: { phone: bindPhone, code: bindCode, reauthMethod: 'password', currentPassword: 'E2ePassword1' },
+  });
   assert(boundUser.data.phone === '139****' + bindPhone.slice(-4), 'legacy user phone binding failed');
+  await requestAuth(userToken, '/auth/me', {}, [401]);
 
   const passwordLogin = await requestJson('/auth/password-login', {
     method: 'POST',
@@ -303,6 +307,7 @@ async function main() {
     passwordLogin.data.user.id === userLogin.data.user.id,
     'password login returned a different user',
   );
+  userToken = passwordLogin.data.accessToken;
 
   await requestJson(
     '/users/me/password',
@@ -338,6 +343,7 @@ async function main() {
     },
   });
   assert(changedPassword.data.message === '密码修改成功', 'password change did not succeed');
+  await requestAuth(userToken, '/auth/me', {}, [401]);
   await requestJson(
     '/auth/password-login',
     {
@@ -351,6 +357,7 @@ async function main() {
     body: { email: userEmail, password: 'E2ePassword2' },
   });
   assert(changedPasswordLogin.data.user.id === userLogin.data.user.id, 'new password login failed');
+  userToken = changedPasswordLogin.data.accessToken;
 
   const codeLogin = await sendCodeAndLogin(userEmail);
   assert(codeLogin.data.user.id === userLogin.data.user.id, 'code login returned a different user');

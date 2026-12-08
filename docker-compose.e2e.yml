@@ -33,21 +33,23 @@ services:
       retries: 20
 
   minio:
-    image: minio/minio:latest
+    # S3-compatible test fixture; keep the service hostname for existing tests.
+    image: rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
     restart: on-failure
-    command: server /data --console-address ":9001"
+    command: /data
     environment:
-      MINIO_ROOT_USER: lumina_e2e_minio
-      MINIO_ROOT_PASSWORD: lumina_e2e_minio_secret
+      RUSTFS_ACCESS_KEY: lumina_e2e_minio
+      RUSTFS_SECRET_KEY: lumina_e2e_minio_secret
+      RUSTFS_ADDRESS: ':9000'
     ports:
-      - '9000:9000'
+      - '127.0.0.1:9000:9000'
     volumes:
       - lumina_e2e_minio:/data
 
   mailhog:
     image: mailhog/mailhog:v1.0.1
     ports:
-      - '8025:8025'
+      - '127.0.0.1:8025:8025'
 
   mock-provider:
     build:
@@ -76,6 +78,7 @@ services:
       DATABASE_URL: postgresql://lumina_e2e:lumina_e2e_password@postgres:5432/lumina_e2e?schema=public
       REDIS_URL: redis://redis:6379
       OBJECT_STORAGE_CONFIG_ENCRYPTION_KEY: e2e-object-storage-encryption-key
+      PROVIDER_CONFIG_ENCRYPTION_KEY: e2e-provider-encryption-key-at-least-32-characters
       JWT_SECRET: lumina-e2e-jwt-secret
       JWT_EXPIRES_IN: 1h
       SMTP_HOST: mailhog
@@ -95,7 +98,7 @@ services:
       PROVIDER_DEFAULT_RATE_LIMIT: '1000'
       BACKEND_PORT: 3001
     ports:
-      - '3001:3001'
+      - '127.0.0.1:3001:3001'
 
   frontend:
     build:
@@ -106,7 +109,7 @@ services:
     depends_on:
       - backend
     ports:
-      - '3000:3000'
+      - '127.0.0.1:3000:3000'
 
 volumes:
   lumina_e2e_postgres:
