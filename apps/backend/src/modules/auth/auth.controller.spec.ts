@@ -13,7 +13,7 @@ import { RolesGuard } from './guards/roles.guard';
 describe('SMS HTTP routes', () => {
   let app: INestApplication;
   let baseUrl: string;
-  const auth = { sendSmsCode: jest.fn(), sendCode: jest.fn() };
+  const auth = { sendSmsCode: jest.fn(), sendCode: jest.fn(), login: jest.fn(), passwordLogin: jest.fn() };
   const channels = { test: jest.fn() };
 
   beforeAll(async () => {
@@ -59,6 +59,50 @@ describe('SMS HTTP routes', () => {
     const response = await fetch(`${baseUrl}/auth/register/send-code`);
     expect(response.status).toBe(404);
     expect(auth.sendSmsCode).not.toHaveBeenCalled();
+    await response.json();
+  });
+
+  it.each([
+    ['/auth/send-code', {}],
+    ['/auth/register/send-code', {}],
+    ['/auth/send-code', { account: '   ' }],
+    ['/auth/register/send-code', { phone: '   ' }],
+    ['/auth/login', { code: '123456' }],
+    ['/auth/password-login', { password: 'password1' }],
+  ])('rejects a missing or blank account for %s', async (path, body) => {
+    const response = await post(path, body);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ message: '请输入邮箱或手机号' });
+    expect(auth.sendCode).not.toHaveBeenCalled();
+    expect(auth.sendSmsCode).not.toHaveBeenCalled();
+    expect(auth.login).not.toHaveBeenCalled();
+    expect(auth.passwordLogin).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['/auth/send-code', { account: '   ', email: 'user@example.com' }, 'login'],
+    ['/auth/register/send-code', { phone: '  ', account: 'user@example.com' }, 'register'],
+  ])('uses a non-blank email for %s', async (path, body, purpose) => {
+    const response = await post(path, body);
+    expect(response.status).toBe(200);
+    expect(auth.sendCode).toHaveBeenCalledWith('user@example.com', purpose, '127.0.0.1');
+    expect(auth.sendSmsCode).not.toHaveBeenCalled();
+    await response.json();
+  });
+
+  it.each([
+    ['/auth/login', { account: '   ', phone: '13800000000', code: '123456' }, 'login'],
+    ['/auth/password-login', { account: '   ', email: 'user@example.com', password: 'password1' }, 'passwordLogin'],
+  ])('uses a non-blank login account for %s', async (path, body, method) => {
+    const user = { id: 'user-1', phone: null, phoneVerifiedAt: null };
+    auth[method as 'login' | 'passwordLogin'].mockResolvedValueOnce({ accessToken: 'token', user });
+    const response = await post(path, body);
+    expect(response.status).toBe(200);
+    expect(auth[method as 'login' | 'passwordLogin']).toHaveBeenCalledWith(
+      method === 'login' ? '13800000000' : 'user@example.com',
+      method === 'login' ? '123456' : 'password1',
+      ...(method === 'passwordLogin' ? ['127.0.0.1'] : []),
+    );
     await response.json();
   });
 

@@ -9,6 +9,7 @@ import {
   HttpStatus,
   Patch,
   Req,
+  BadRequestException,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { AuthService } from './auth.service';
@@ -31,11 +32,13 @@ export class AuthController {
   @Post('send-code')
   @HttpCode(HttpStatus.OK)
   async sendCode(@Body() dto: SendCodeDto, @Req() request: Request): Promise<{ message: string }> {
-    if (dto.phone || (dto.account && !dto.account.includes('@'))) {
-      await this.authService.sendSmsCode(dto.phone || dto.account!, 'login', request.ip);
+    const phone = dto.phone?.trim();
+    const account = dto.account?.trim();
+    if (phone || (account && !account.includes('@'))) {
+      await this.authService.sendSmsCode(this.requireAccount(phone, account), 'login', request.ip);
       return { message: '如果账号存在，验证码将发送到对应手机号' };
     }
-    await this.authService.sendCode(dto.email || dto.account!, 'login', request.ip);
+    await this.authService.sendCode(this.requireAccount(dto.email, account), 'login', request.ip);
     return { message: '如果账号符合条件，验证码将发送到对应邮箱' };
   }
 
@@ -45,11 +48,13 @@ export class AuthController {
   @Post('register/send-code')
   @HttpCode(HttpStatus.OK)
   async sendRegisterCode(@Body() dto: SendCodeDto, @Req() request: Request): Promise<{ message: string }> {
-    if (dto.phone || (dto.account && !dto.account.includes('@'))) {
-      await this.authService.sendSmsCode(dto.phone || dto.account!, 'register', request.ip);
+    const phone = dto.phone?.trim();
+    const account = dto.account?.trim();
+    if (phone || (account && !account.includes('@'))) {
+      await this.authService.sendSmsCode(this.requireAccount(phone, account), 'register', request.ip);
       return { message: '注册短信验证码已发送' };
     }
-    await this.authService.sendCode(dto.email || dto.account!, 'register', request.ip);
+    await this.authService.sendCode(this.requireAccount(dto.email, account), 'register', request.ip);
     return { message: '如果账号符合条件，验证码将发送到对应邮箱' };
   }
 
@@ -59,7 +64,7 @@ export class AuthController {
   @Post('login')
   @HttpCode(HttpStatus.OK)
   async login(@Body() dto: LoginDto): Promise<LoginResponse> {
-    const account = dto.account || dto.email || dto.phone!;
+    const account = this.requireAccount(dto.account, dto.email, dto.phone);
     const { accessToken, user } = await this.authService.login(account, dto.code);
 
     return this.toLoginResponse(accessToken, user);
@@ -71,7 +76,7 @@ export class AuthController {
   @Post('password-login')
   @HttpCode(HttpStatus.OK)
   async passwordLogin(@Body() dto: PasswordLoginDto, @Req() request: Request): Promise<LoginResponse> {
-    const account = dto.account || dto.email || dto.phone!;
+    const account = this.requireAccount(dto.account, dto.email, dto.phone);
     const { accessToken, user } = await this.authService.passwordLogin(account, dto.password, request.ip);
 
     return this.toLoginResponse(accessToken, user);
@@ -95,6 +100,12 @@ export class AuthController {
       accessToken,
       user: userInfo,
     };
+  }
+
+  private requireAccount(...values: Array<string | undefined>): string {
+    const account = values.map((value) => value?.trim()).find((value) => value);
+    if (!account) throw new BadRequestException('请输入邮箱或手机号');
+    return account;
   }
 
   /**
