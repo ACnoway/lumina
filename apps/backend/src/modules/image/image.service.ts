@@ -4,6 +4,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   ServiceUnavailableException,
   OnApplicationBootstrap,
   OnModuleDestroy,
@@ -17,7 +18,7 @@ import { Prisma } from '@prisma/client';
 import axios from 'axios';
 import { ImageQueueService } from './image-queue.service';
 import { SettingsService } from '../settings/settings.service';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { UploadedChatImage, validateChatImages } from '../chat/chat-image';
 import { estimateTextTokens } from '../chat/chat-context';
 import { MAX_PAID_UPSTREAM_DURATION_MS } from '../wallet/billing-constants';
@@ -36,6 +37,9 @@ const ASPECT_RATIO_SIZES: Record<string, { width: number; height: number }> = {
 
 const QUEUE_BLOCK_TIMEOUT_SECONDS = 1;
 const PROCESSING_STALE_AFTER_MS = 15 * 60 * 1000;
+const RECOVERY_INTERVAL_MS = 60 * 1000;
+const LEASE_HEARTBEAT_INTERVAL_MS = 30 * 1000;
+const PROCESSING_SCAN_PAGE_SIZE = 256;
 const MAX_IMAGE_ATTEMPTS = 3;
 const MAX_IMAGE_RETRIES = 3;
 const MIN_IMAGE_CHARGE = 0.01;
@@ -64,6 +68,37 @@ interface ImageTaskParameters {
   retryCount?: number;
 }
 
+interface ImageTaskInput {
+  prompt: string;
+  originalPrompt?: string;
+  negativePrompt?: string;
+  model: string;
+  aspectRatio?: string;
+  imageCount?: number;
+}
+
+function validateImageRequestKey(key: string): void {
+  if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(key)) {
+    throw new BadRequestException('生图请求标识格式不正确');
+  }
+}
+
+function imageRequestHash(data: ImageTaskInput, referenceImage?: UploadedChatImage): string {
+  const referenceHash = referenceImage
+    ? createHash('sha256').update(referenceImage.buffer).digest('hex')
+    : null;
+  return createHash('sha256').update(JSON.stringify({
+    prompt: data.prompt,
+    originalPrompt: data.originalPrompt || null,
+    negativePrompt: data.negativePrompt || null,
+    model: data.model,
+    aspectRatio: data.aspectRatio || '1:1',
+    imageCount: data.imageCount ?? 1,
+    referenceMimeType: referenceImage?.mimetype || null,
+    referenceHash,
+  })).digest('hex');
+}
+
 // 提示词优化的系统指令
 const PROMPT_OPTIMIZER_SYSTEM = `你是一个 AI 生图提示词优化专家。用户会给你一段简短的图片描述，你需要将它扩展成一段详细、富有画面感的英文提示词，包含以下要素：
 - 主体描述（外貌、姿态、表情、服装等）
@@ -86,6 +121,8 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(ImageService.name);
   private workerRunning = false;
   private workerPromise: Promise<void> | null = null;
+  private recoveryTimer: ReturnType<typeof setInterval> | null = null;
+  private recoveryPromise: Promise<void> | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -100,12 +137,15 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
 
   onApplicationBootstrap(): void {
     this.workerRunning = true;
+    this.recoveryTimer = setInterval(() => { void this.scheduleRecovery(); }, RECOVERY_INTERVAL_MS);
     this.workerPromise = this.runWorker();
   }
 
   async onModuleDestroy(): Promise<void> {
     this.workerRunning = false;
+    if (this.recoveryTimer) clearInterval(this.recoveryTimer);
     await this.workerPromise;
+    await this.recoveryPromise;
   }
 
   // ==================== 提示词优化 ====================
@@ -235,15 +275,54 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
    */
   async createImageTask(
     userId: string,
-    data: {
-      prompt: string;
-      originalPrompt?: string;
-      negativePrompt?: string;
-      model: string;
-      aspectRatio?: string;
-      imageCount?: number;
-    },
+    data: ImageTaskInput,
     referenceImage?: UploadedChatImage,
+    requestKey?: string,
+  ) {
+    if (requestKey === undefined) return this.createNewImageTask(userId, data, referenceImage);
+    validateImageRequestKey(requestKey);
+    const requestHash = imageRequestHash(data, referenceImage);
+    const replay = async () => {
+      const existing = await this.prisma.imageGeneration.findUnique({
+        where: { userId_requestKey: { userId, requestKey } },
+        select: { id: true, requestHash: true },
+      });
+      if (!existing) return null;
+      if (existing.requestHash !== requestHash) {
+        throw new ConflictException('同一生图请求标识不能用于不同的参数或参考图');
+      }
+      return this.getTask(userId, existing.id);
+    };
+    const existing = await replay();
+    if (existing) return existing;
+
+    try {
+      return await this.createNewImageTask(userId, data, referenceImage, requestKey, requestHash);
+    } catch (error) {
+      // A concurrent request may have committed after the first lookup. The
+      // unique index determines the winner even across backend instances.
+      const winner = await replay();
+      if (winner) return winner;
+      throw error;
+    }
+  }
+
+  async getImageRequest(userId: string, requestKey: string) {
+    validateImageRequestKey(requestKey);
+    const existing = await this.prisma.imageGeneration.findUnique({
+      where: { userId_requestKey: { userId, requestKey } },
+      select: { id: true },
+    });
+    if (!existing) throw new NotFoundException('生图请求尚未创建任务');
+    return this.getTask(userId, existing.id);
+  }
+
+  private async createNewImageTask(
+    userId: string,
+    data: ImageTaskInput,
+    referenceImage?: UploadedChatImage,
+    requestKey?: string,
+    requestHash?: string,
   ) {
     // 验证模型存在且是生图类型
     const platformModel = await this.providersService.getPlatformModelByName(data.model);
@@ -295,6 +374,8 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
         (tx) => tx.imageGeneration.create({
           data: {
             userId,
+            requestKey,
+            requestHash,
             prompt: data.prompt,
             originalPrompt: data.originalPrompt || null,
             negativePrompt: data.negativePrompt || null,
@@ -341,12 +422,7 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   private async runWorker(): Promise<void> {
-    try {
-      await this.recoverQueuedTasks();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.error(`恢复生图队列失败: ${message}`);
-    }
+    await this.scheduleRecovery();
 
     while (this.workerRunning) {
       let taskId: string | null;
@@ -384,6 +460,18 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
     await new Promise<void>((resolve) => setTimeout(resolve, 1000));
   }
 
+  private async scheduleRecovery(): Promise<void> {
+    if (this.recoveryPromise) return;
+    this.recoveryPromise = this.recoverQueuedTasks().catch((error: unknown) => {
+      this.logger.error(`恢复生图队列失败: ${this.describeError(error)}`);
+    });
+    try {
+      await this.recoveryPromise;
+    } finally {
+      this.recoveryPromise = null;
+    }
+  }
+
   /**
    * Redis 在 worker 异常退出后仍保留 processing 列表项；以数据库状态为准
    * 恢复 PENDING 任务，并在 PROCESSING 长时间未更新时按正常重试流程处理。
@@ -414,11 +502,31 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
     }
 
     for (const task of pendingTasks) {
-      await this.imageQueueService.enqueue(task.id);
+      await this.imageQueueService.ensureEnqueued(task.id);
     }
+
+    await this.cleanFinishedProcessingEntries();
 
     if (pendingTasks.length || stalledTasks.length) {
       this.logger.log(`恢复生图队列: pending=${pendingTasks.length}, stale=${stalledTasks.length}`);
+    }
+  }
+
+  /** Redis ack can fail after the database commit. Clean one bounded page per pass. */
+  private async cleanFinishedProcessingEntries(): Promise<void> {
+    const page = await this.imageQueueService.processingBatch(PROCESSING_SCAN_PAGE_SIZE);
+    if (!page.length) return;
+    const taskIds = [...new Set(page)];
+    const records = await this.prisma.imageGeneration.findMany({
+      where: { id: { in: taskIds } },
+      select: { id: true, status: true },
+    });
+    const statuses = new Map(records.map((record) => [record.id, record.status]));
+    for (const taskId of taskIds) {
+      const status = statuses.get(taskId);
+      if (!status || status === 'SUCCESS' || status === 'FAILED') {
+        await this.imageQueueService.acknowledge(taskId);
+      }
     }
   }
 
@@ -433,14 +541,20 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
 
     if (!task) return;
 
+    const leaseToken = randomUUID();
     const claim = await this.prisma.imageGeneration.updateMany({
       where: { id: taskId, status: 'PENDING' },
-      data: { status: 'PROCESSING', errorMessage: null },
+      data: { status: 'PROCESSING', errorMessage: null, leaseToken },
     });
 
     if (claim.count !== 1) return;
 
     const parameters = this.getTaskParameters(task.parameters);
+    const heartbeat = setInterval(() => {
+      void this.renewLease(taskId, leaseToken).catch((error: unknown) => {
+        this.logger.warn(`生图任务租约续期失败: taskId=${taskId}, err=${this.describeError(error)}`);
+      });
+    }, LEASE_HEARTBEAT_INTERVAL_MS);
 
     try {
       const perImagePrice = await this.getTaskPrice(task.model, parameters);
@@ -465,11 +579,43 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
         perImagePrice,
         parameters,
         referenceImage,
+        leaseToken,
       );
     } catch (error) {
       const message = this.describeError(error, '任务初始化失败');
-      await this.retryOrFail(task.id, parameters, message);
+      await this.retryOrFail(task.id, parameters, message, undefined, leaseToken);
+    } finally {
+      clearInterval(heartbeat);
     }
+  }
+
+  private async renewLease(taskId: string, leaseToken: string): Promise<void> {
+    const result = await this.prisma.imageGeneration.updateMany({
+      where: { id: taskId, status: 'PROCESSING', leaseToken },
+      data: { updatedAt: new Date() },
+    });
+    if (result.count !== 1) throw new Error('生图任务租约已失效');
+  }
+
+  /** Lock and verify the lease inside the same transaction as the protected write. */
+  private async fenceLease(tx: Prisma.TransactionClient, taskId: string, leaseToken: string): Promise<void> {
+    const result = await tx.imageGeneration.updateMany({
+      where: { id: taskId, status: 'PROCESSING', leaseToken },
+      data: { updatedAt: new Date() },
+    });
+    if (result.count !== 1) throw new Error('生图任务租约已失效');
+  }
+
+  private async updateImageWithLease(
+    taskId: string,
+    imageId: string,
+    leaseToken: string,
+    data: Prisma.ImageGenerationImageUpdateInput,
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      await this.fenceLease(tx, taskId, leaseToken);
+      await tx.imageGenerationImage.update({ where: { id: imageId }, data });
+    });
   }
 
   private getTaskParameters(value: Prisma.JsonValue | null): ImageTaskParameters {
@@ -536,38 +682,43 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
     parameters: ImageTaskParameters,
     errorMessage: string,
     staleBefore?: Date,
+    leaseToken?: string,
   ): Promise<void> {
     const retryCount = (parameters.retryCount || 0) + 1;
     const where: Prisma.ImageGenerationWhereInput = {
       id: taskId,
       status: 'PROCESSING',
       ...(staleBefore ? { updatedAt: { lt: staleBefore } } : {}),
+      ...(leaseToken ? { leaseToken } : {}),
     };
     const nextParameters = { ...parameters, retryCount };
 
     if (retryCount >= MAX_IMAGE_ATTEMPTS) {
-      await this.prisma.imageGeneration.updateMany({
+      const result = await this.prisma.imageGeneration.updateMany({
         where,
         data: {
           status: 'FAILED',
+          leaseToken: null,
           errorMessage: `任务已重试 ${MAX_IMAGE_ATTEMPTS} 次：${errorMessage}`,
           parameters: nextParameters,
         },
       });
+      if (result.count === 1) await this.imageQueueService.acknowledge(taskId);
       return;
     }
 
-    const result = await this.prisma.imageGeneration.updateMany({
-      where,
-      data: {
-        status: 'PENDING',
-        errorMessage: `任务失败，将重试（${retryCount}/${MAX_IMAGE_ATTEMPTS - 1}）：${errorMessage}`,
-        parameters: nextParameters,
-      },
-    });
-
-    if (result.count === 1) {
-      await this.prisma.imageGenerationImage.updateMany({
+    const result = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.imageGeneration.updateMany({
+        where,
+        data: {
+          status: 'PENDING',
+          leaseToken: null,
+          errorMessage: `任务失败，将重试（${retryCount}/${MAX_IMAGE_ATTEMPTS - 1}）：${errorMessage}`,
+          parameters: nextParameters,
+        },
+      });
+      if (updated.count !== 1) return updated;
+      await tx.imageGenerationImage.updateMany({
         where: {
           generationId: taskId,
           status: { in: ['PROCESSING', 'FAILED'] },
@@ -578,8 +729,12 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
           errorMessage: null,
         },
       });
+      return updated;
+    });
+
+    if (result.count === 1) {
       try {
-        await this.imageQueueService.enqueue(taskId);
+        await this.imageQueueService.ensureEnqueued(taskId);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         this.logger.error(`生图重试任务入队失败: taskId=${taskId}, err=${message}`);
@@ -601,6 +756,7 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
     perImagePrice: number,
     taskParameters: ImageTaskParameters,
     referenceImage?: UploadedChatImage,
+    leaseToken?: string,
   ): Promise<void> {
     const chargeAmount = this.normalizeImagePrice(perImagePrice, modelName);
     const imageCount = this.normalizeImageCount(taskParameters.imageCount);
@@ -623,21 +779,22 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
           chargeAmount,
           imageCount,
           referenceImage,
+          leaseToken,
         );
       } catch (error) {
+        if (leaseToken) await this.renewLease(taskId, leaseToken);
         const message = this.describeError(error);
         const exhausted = image.retryCount >= MAX_IMAGE_RETRIES;
         const retryCount = Math.min(image.retryCount + 1, MAX_IMAGE_RETRIES);
-        await this.prisma.imageGenerationImage.update({
-          where: { id: image.id },
-          data: {
+        const failureData = {
             status: exhausted ? 'FAILED' : 'PENDING',
             retryCount,
             errorMessage: exhausted
               ? message
               : `图片生成失败，将重试（${retryCount}/${MAX_IMAGE_RETRIES}）：${message}`,
-          },
-        });
+          } as const;
+        if (leaseToken) await this.updateImageWithLease(taskId, image.id, leaseToken, failureData);
+        else await this.prisma.imageGenerationImage.update({ where: { id: image.id }, data: failureData });
         this.logger.error(
           `单张生图失败: taskId=${taskId}, sequence=${image.sequence}, retry=${retryCount}/${MAX_IMAGE_RETRIES}, err=${message}`,
           this.getErrorStack(error),
@@ -655,7 +812,7 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
     );
     const totalCost = successfulImages.reduce((sum, image) => sum + Number(image.cost || 0), 0);
     const firstSuccessfulImage = successfulImages[0];
-    const taskStatus = retryableImages.length
+    const taskStatus: 'PENDING' | 'SUCCESS' | 'FAILED' = retryableImages.length
       ? 'PENDING'
       : successfulImages.length > 0
         ? 'SUCCESS'
@@ -667,10 +824,9 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
         : completedImages.find((image) => image.status === 'FAILED')?.errorMessage ||
           '所有图片均生成失败';
 
-    await this.prisma.imageGeneration.update({
-      where: { id: taskId },
-      data: {
+    const taskData = {
         status: taskStatus,
+        leaseToken: null,
         cost: totalCost,
         errorMessage: taskErrorMessage,
         ...(firstSuccessfulImage
@@ -686,8 +842,16 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
           imageCount,
           completedImageCount: successfulImages.length,
         },
-      },
-    });
+      };
+    if (leaseToken) {
+      const result = await this.prisma.imageGeneration.updateMany({
+        where: { id: taskId, status: 'PROCESSING', leaseToken },
+        data: taskData,
+      });
+      if (result.count !== 1) throw new Error('生图任务租约已失效');
+    } else {
+      await this.prisma.imageGeneration.update({ where: { id: taskId }, data: taskData });
+    }
 
     if (retryableImages.length > 0) {
       await this.imageQueueService.enqueue(taskId);
@@ -742,15 +906,19 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
     chargeAmount: number,
     imageCount: number = 1,
     referenceImage?: UploadedChatImage,
+    leaseToken?: string,
   ): Promise<void> {
-    const claim = await this.prisma.imageGenerationImage.updateMany({
-      where: {
-        id: imageId,
-        generationId: taskId,
-        status: { in: ['PENDING', 'PROCESSING', 'FAILED'] },
-      },
+    if (leaseToken) await this.renewLease(taskId, leaseToken);
+    const claimImage = (tx: Prisma.TransactionClient) => tx.imageGenerationImage.updateMany({
+      where: { id: imageId, generationId: taskId, status: { in: ['PENDING', 'PROCESSING', 'FAILED'] } },
       data: { status: 'PROCESSING', errorMessage: null },
     });
+    const claim = leaseToken
+      ? await this.prisma.$transaction(async (tx) => {
+          await this.fenceLease(tx, taskId, leaseToken);
+          return claimImage(tx);
+        })
+      : await claimImage(this.prisma);
     if (claim.count !== 1) return;
 
     const idempotencyKey = `image:${taskId}:${sequence}`;
@@ -767,10 +935,18 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
 
       processingStage = '上游路由';
       resolved = await this.providersService.resolveUpstream(modelName);
-      await this.prisma.imageGeneration.update({
-        where: { id: taskId },
-        data: { status: 'PROCESSING', provider: resolved.provider.name },
-      });
+      if (leaseToken) {
+        const result = await this.prisma.imageGeneration.updateMany({
+          where: { id: taskId, status: 'PROCESSING', leaseToken },
+          data: { provider: resolved.provider.name },
+        });
+        if (result.count !== 1) throw new Error('生图任务租约已失效');
+      } else {
+        await this.prisma.imageGeneration.update({
+          where: { id: taskId },
+          data: { status: 'PROCESSING', provider: resolved.provider.name },
+        });
+      }
 
       const providerConfig = (resolved.provider.config as Record<string, any>) || {};
       let size = ASPECT_RATIO_SIZES[aspectRatio || '1:1'] || ASPECT_RATIO_SIZES['1:1'];
@@ -784,6 +960,8 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
           ? { width: 1536, height: 1024 }
           : { width: 1024, height: 1536 };
       }
+
+      if (leaseToken) await this.renewLease(taskId, leaseToken);
       let imageBuffer: Buffer;
 
       switch (resolved.provider.apiFormat) {
@@ -816,14 +994,16 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
       }
 
       processingStage = '对象存储上传';
-      const objectName = `images/${taskId}/${sequence}.png`;
+      if (leaseToken) await this.renewLease(taskId, leaseToken);
+      const objectName = `images/${taskId}/${sequence}${leaseToken ? `-${leaseToken}` : ''}.png`;
       await this.objectStorageService.upload(objectName, imageBuffer, imageBuffer.length);
 
       processingStage = '对象存储生成预签名 URL';
       const presignedUrl = await this.objectStorageService.getPresignedUrl(objectName);
 
       processingStage = '钱包结算';
-      await this.walletService.settle(userId, chargeAmount, idempotencyKey, `生图: ${modelName}`, {
+      if (leaseToken) await this.renewLease(taskId, leaseToken);
+      const settlementMetadata = {
         taskId,
         imageId,
         sequence,
@@ -831,22 +1011,30 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
         chargedImageCount: 1,
         perImageCost: chargeAmount,
         model: modelName,
-      });
+      };
+      const imageData = {
+        status: 'SUCCESS',
+        imageUrl: presignedUrl,
+        imageKey: objectName,
+        cost: chargeAmount,
+        width: size.width,
+        height: size.height,
+        errorMessage: null,
+      } as const;
+      if (leaseToken) {
+        await this.walletService.settle(userId, chargeAmount, idempotencyKey, `生图: ${modelName}`,
+          settlementMetadata, (tx) => this.fenceLease(tx, taskId, leaseToken), async (tx) => {
+            await tx.imageGenerationImage.update({ where: { id: imageId }, data: imageData });
+          });
+      } else {
+        await this.walletService.settle(userId, chargeAmount, idempotencyKey, `生图: ${modelName}`, settlementMetadata);
+      }
       settled = true;
 
-      processingStage = '保存图片结果';
-      await this.prisma.imageGenerationImage.update({
-        where: { id: imageId },
-        data: {
-          status: 'SUCCESS',
-          imageUrl: presignedUrl,
-          imageKey: objectName,
-          cost: chargeAmount,
-          width: size.width,
-          height: size.height,
-          errorMessage: null,
-        },
-      });
+      if (!leaseToken) {
+        processingStage = '保存图片结果';
+        await this.prisma.imageGenerationImage.update({ where: { id: imageId }, data: imageData });
+      }
 
       await resolved.recordResult(true).catch((recordError: unknown) => {
         this.logger.warn(`记录上游成功结果异常: ${this.describeError(recordError)}`);
@@ -855,7 +1043,10 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
       const details = this.describeError(error);
       const message = `阶段=${processingStage}; ${details}`;
       if (reserved && !settled) {
-        await this.walletService.refund(userId, idempotencyKey, `生图失败: ${message}`);
+        // The reservation is shared across attempts. A stale worker cannot
+        // safely remove it after another worker has taken over; Redis expires
+        // it automatically, and a successful retry reuses and settles it.
+        if (!leaseToken) await this.walletService.refund(userId, idempotencyKey, `生图失败: ${message}`);
       }
       if (resolved && !upstreamSucceeded) {
         await resolved.recordResult(false).catch((recordError: unknown) => {
@@ -1226,6 +1417,9 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
     delete publicTask.referenceImageKey;
     delete publicTask.referenceImageMimeType;
     delete publicTask.referenceImageSize;
+    delete publicTask.requestKey;
+    delete publicTask.requestHash;
+    delete publicTask.leaseToken;
 
     return {
       ...publicTask,

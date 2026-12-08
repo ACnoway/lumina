@@ -20,15 +20,20 @@ export const imageApi = {
     return apiClient.post('/image/optimize-prompt', { prompt });
   },
 
-  generate(data: CreateImageTaskDto, referenceImage?: File): Promise<ImageTaskResponse> {
-    if (!referenceImage) return apiClient.post('/image/generate', data);
+  generate(data: CreateImageTaskDto, referenceImage?: File, requestKey?: string): Promise<ImageTaskResponse> {
+    const headers = requestKey ? { 'Idempotency-Key': requestKey } : undefined;
+    if (!referenceImage) return apiClient.post('/image/generate', data, headers);
 
     const form = new FormData();
     for (const [key, value] of Object.entries(data)) {
       if (value !== undefined) form.append(key, String(value));
     }
     form.append('referenceImage', referenceImage);
-    return apiClient.post('/image/generate', form);
+    return apiClient.post('/image/generate', form, headers);
+  },
+
+  getRequest(requestKey: string): Promise<ImageTaskResponse> {
+    return apiClient.get(`/image/requests/${encodeURIComponent(requestKey)}`);
   },
 
   getTask(taskId: string): Promise<ImageTaskResponse> {

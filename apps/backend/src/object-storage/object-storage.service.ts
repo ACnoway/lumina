@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   OnModuleInit,
@@ -8,7 +9,8 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import * as Minio from 'minio';
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'crypto';
+import { Prisma } from '@prisma/client';
 import { ObjectStorageConfigDto, ObjectStorageTestResponse } from '@lumina/shared';
 
 const GLOBAL_CONFIG_ID = 1;
@@ -53,8 +55,6 @@ interface SaveObjectStorageResult {
 @Injectable()
 export class ObjectStorageService implements OnModuleInit {
   private readonly logger = new Logger(ObjectStorageService.name);
-  private clients: ObjectStorageClientPair | null = null;
-  private activeConfig: ResolvedObjectStorageConfig | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -67,8 +67,6 @@ export class ObjectStorageService implements OnModuleInit {
     } catch (error) {
       // A broken or incomplete admin configuration must not prevent the API from
       // starting. Image generation will return the actionable error instead.
-      this.clients = null;
-      this.activeConfig = null;
       this.logger.warn(`对象存储配置未加载: ${this.describeError(error)}`);
     }
   }
@@ -134,6 +132,12 @@ export class ObjectStorageService implements OnModuleInit {
   }
 
   async saveConfig(input: ObjectStorageConfigInput): Promise<SaveObjectStorageResult> {
+    const initial = await this.resolveInput(input);
+    await this.assertBucketExists(this.createClients(initial).client, initial.bucket);
+
+    // The singleton row serializes starting writes with entering maintenance.
+    // The flag remains set on failure or crash until an operator reconciles it.
+    await this.enterMaintenance();
     const candidate = await this.resolveInput(input);
     const candidateClients = this.createClients(candidate);
     await this.assertBucketExists(candidateClients.client, candidate.bucket);
@@ -151,7 +155,8 @@ export class ObjectStorageService implements OnModuleInit {
       migratedObjectCount = migratedObjectKeys.length;
     }
 
-    await this.prisma.systemConfig.upsert({
+    await this.prisma.$transaction(async (tx) => {
+      await tx.systemConfig.upsert({
       where: { id: GLOBAL_CONFIG_ID },
       create: {
         id: GLOBAL_CONFIG_ID,
@@ -180,11 +185,9 @@ export class ObjectStorageService implements OnModuleInit {
         objectStorageIsActive: candidate.isActive,
         objectStorageConfigVersion: { increment: 1 },
       },
+      });
+      await tx.$executeRaw`UPDATE "object_storage_migration_state" SET "migrating" = false WHERE "id" = 1`;
     });
-
-    if (previous && migratedObjectKeys.length > 0) {
-      await this.removeMigratedSourceObjects(previous, migratedObjectKeys);
-    }
 
     await this.refresh();
     return {
@@ -195,14 +198,7 @@ export class ObjectStorageService implements OnModuleInit {
 
   async refresh(): Promise<void> {
     const config = await this.getStoredConfig();
-    if (!config || !config.isActive) {
-      this.activeConfig = null;
-      this.clients = null;
-      return;
-    }
-
-    this.activeConfig = config;
-    this.clients = this.createClients(config);
+    if (config?.isActive) this.createClients(config);
   }
 
   async upload(
@@ -211,14 +207,15 @@ export class ObjectStorageService implements OnModuleInit {
     size?: number,
     contentType?: string,
   ) {
-    const { config, clients } = this.requireActiveStorage();
-    await clients.client.putObject(
-      config.bucket,
-      objectName,
-      stream as any,
-      size,
-      contentType ? { 'Content-Type': contentType } : undefined,
-    );
+    await this.withTrackedWrite('upload', objectName, async ({ config, clients }) => {
+      await clients.client.putObject(
+        config.bucket,
+        objectName,
+        stream as any,
+        size,
+        contentType ? { 'Content-Type': contentType } : undefined,
+      );
+    });
     return objectName;
   }
 
@@ -226,19 +223,75 @@ export class ObjectStorageService implements OnModuleInit {
     objectName: string,
     expiry: number = PRESIGNED_URL_EXPIRY_SECONDS,
   ): Promise<string> {
-    const { config, clients } = this.requireActiveStorage();
+    const { config, clients } = await this.currentStorage();
     return clients.publicClient.presignedGetObject(config.bucket, objectName, expiry);
   }
 
   async download(objectName: string): Promise<Buffer> {
-    const { config, clients } = this.requireActiveStorage();
+    const { config, clients } = await this.currentStorage();
     const stream = await clients.client.getObject(config.bucket, objectName);
     return this.readStream(stream);
   }
 
   async delete(objectName: string): Promise<void> {
-    const { config, clients } = this.requireActiveStorage();
-    await clients.client.removeObject(config.bucket, objectName);
+    await this.withTrackedWrite('delete', objectName, async ({ config, clients }) => {
+      await clients.client.removeObject(config.bucket, objectName);
+    });
+  }
+
+  private async enterMaintenance(): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      const state = await tx.$queryRaw<Array<{ migrating: boolean }>>`
+        SELECT "migrating" FROM "object_storage_migration_state" WHERE "id" = 1 FOR UPDATE
+      `;
+      if (state.length !== 1 || state[0].migrating) {
+        throw new ServiceUnavailableException('对象存储处于维护状态，请先核查并恢复');
+      }
+      const writes = await tx.$queryRaw<Array<{ count: number }>>`
+        SELECT COUNT(*)::integer AS "count" FROM "object_storage_writes"
+      `;
+      if (writes[0].count !== 0) {
+        throw new ConflictException('对象存储仍有未完成或未确认的写入，请稍后重试或核查');
+      }
+      await tx.$executeRaw`UPDATE "object_storage_migration_state" SET "migrating" = true WHERE "id" = 1`;
+    });
+  }
+
+  private async withTrackedWrite<T>(
+    operation: 'upload' | 'delete',
+    objectKey: string,
+    action: (storage: { config: ResolvedObjectStorageConfig; clients: ObjectStorageClientPair }) => Promise<T>,
+  ): Promise<T> {
+    const id = randomUUID();
+    const config = await this.prisma.$transaction(async (tx) => {
+      const state = await tx.$queryRaw<Array<{ migrating: boolean }>>`
+        SELECT "migrating" FROM "object_storage_migration_state" WHERE "id" = 1 FOR UPDATE
+      `;
+      if (state.length !== 1 || state[0].migrating) {
+        throw new ServiceUnavailableException('对象存储正在维护，请稍后重试');
+      }
+      const current = await this.getStoredConfig(tx);
+      if (!current || !current.isActive) {
+        throw new ServiceUnavailableException('对象存储未配置或未启用，请管理员先完成连接测试和保存');
+      }
+      await tx.$executeRaw`INSERT INTO "object_storage_writes" ("id", "objectKey", "operation") VALUES (${id}, ${objectKey}, ${operation})`;
+      return current;
+    });
+
+    // Failed or interrupted operations remain registered: their remote outcome
+    // is uncertain, so an administrator must reconcile them before migration.
+    const result = await action({ config, clients: this.createClients(config) });
+    await this.prisma.$executeRaw`DELETE FROM "object_storage_writes" WHERE "id" = ${id}`
+      .catch((error: unknown) => this.logger.warn(`对象写入登记清理失败: ${this.describeError(error)}`));
+    return result;
+  }
+
+  private async currentStorage(): Promise<{ config: ResolvedObjectStorageConfig; clients: ObjectStorageClientPair }> {
+    const config = await this.getStoredConfig();
+    if (!config || !config.isActive) {
+      throw new ServiceUnavailableException('对象存储未配置或未启用，请管理员先完成连接测试和保存');
+    }
+    return { config, clients: this.createClients(config) };
   }
 
   private async resolveInput(input: ObjectStorageConfigInput): Promise<ResolvedObjectStorageConfig> {
@@ -344,14 +397,53 @@ export class ObjectStorageService implements OnModuleInit {
       ...chatRows.map((row) => row.objectKey),
       ...referenceRows.map((row) => row.referenceImageKey),
     ].filter((key): key is string => Boolean(key));
-    const uniqueKeys = [...new Set(keys)];
+    const uniqueKeys = new Set(keys);
+    // Uploads may have completed before their database record was committed.
+    // Include all app-owned objects, not only the current database references.
+    try {
+      for (const prefix of ['images/', 'chat/']) {
+        const listing = previousClients.client.listObjectsV2(previous.bucket, prefix, true);
+        for await (const object of listing as AsyncIterable<{ name?: string }>) {
+          if (object.name) uniqueKeys.add(object.name);
+        }
+      }
+    } catch (error) {
+      throw new BadRequestException(`无法枚举原对象，迁移已中止：${this.describeError(error)}`);
+    }
 
     for (const key of uniqueKeys) {
       try {
+        const sourceStat = await previousClients.client.statObject(previous.bucket, key);
         const sourceStream = await previousClients.client.getObject(previous.bucket, key);
         const contents = await this.readStream(sourceStream);
-        await candidateClients.client.putObject(candidate.bucket, key, contents, contents.length);
-        await candidateClients.client.statObject(candidate.bucket, key);
+        const headers: Record<string, string> = {};
+        for (const header of ['content-type', 'content-encoding', 'content-disposition', 'content-language', 'cache-control']) {
+          const value = sourceStat.metaData?.[header];
+          if (typeof value === 'string') headers[header] = value;
+        }
+        let destination: Buffer | null = null;
+        try {
+          destination = await this.readStream(await candidateClients.client.getObject(candidate.bucket, key));
+        } catch (error) {
+          if (!this.isMissingObject(error)) throw error;
+        }
+        if (destination && !destination.equals(contents)) {
+          throw new Error('目标 Bucket 已有同名但内容不同的对象，请先核查');
+        }
+        if (!destination) {
+          await candidateClients.client.putObject(
+            candidate.bucket, key, contents, contents.length,
+            Object.keys(headers).length ? headers : undefined,
+          );
+          destination = await this.readStream(await candidateClients.client.getObject(candidate.bucket, key));
+          if (!destination.equals(contents)) throw new Error('目标对象校验失败');
+        }
+        if (Object.keys(headers).length) {
+          const targetStat = await candidateClients.client.statObject(candidate.bucket, key);
+          for (const [header, value] of Object.entries(headers)) {
+            if (targetStat.metaData?.[header] !== value) throw new Error(`目标对象 ${header} 校验失败`);
+          }
+        }
       } catch (error) {
         throw new BadRequestException(
           `对象「${key}」迁移失败，配置未保存：${this.describeError(error)}`,
@@ -359,21 +451,13 @@ export class ObjectStorageService implements OnModuleInit {
       }
     }
 
-    return uniqueKeys;
+    return [...uniqueKeys];
   }
 
-  private async removeMigratedSourceObjects(
-    previous: ResolvedObjectStorageConfig,
-    keys: string[],
-  ): Promise<void> {
-    const previousClients = this.createClients(previous);
-    for (const key of keys) {
-      try {
-        await previousClients.client.removeObject(previous.bucket, key);
-      } catch (error) {
-        this.logger.warn(`对象存储已切换，但原对象「${key}」删除失败：${this.describeError(error)}`);
-      }
-    }
+  private isMissingObject(error: unknown): boolean {
+    if (!error || typeof error !== 'object') return false;
+    const value = error as { code?: string; statusCode?: number };
+    return value.statusCode === 404 || ['NoSuchKey', 'NoSuchObject', 'NotFound'].includes(value.code || '');
   }
 
   private async readStream(stream: NodeJS.ReadableStream): Promise<Buffer> {
@@ -384,8 +468,8 @@ export class ObjectStorageService implements OnModuleInit {
     return Buffer.concat(chunks);
   }
 
-  private async getStoredRecord() {
-    return this.prisma.systemConfig.findUnique({
+  private async getStoredRecord(client: Prisma.TransactionClient | PrismaService = this.prisma) {
+    return client.systemConfig.findUnique({
       where: { id: GLOBAL_CONFIG_ID },
       select: {
         objectStorageEndpoint: true,
@@ -400,8 +484,8 @@ export class ObjectStorageService implements OnModuleInit {
     });
   }
 
-  private async getStoredConfig(): Promise<StoredObjectStorageConfig | null> {
-    const record = await this.getStoredRecord();
+  private async getStoredConfig(client: Prisma.TransactionClient | PrismaService = this.prisma): Promise<StoredObjectStorageConfig | null> {
+    const record = await this.getStoredRecord(client);
     if (
       !record?.objectStorageEndpoint ||
       !record.objectStorageRegion ||
@@ -493,16 +577,6 @@ export class ObjectStorageService implements OnModuleInit {
       throw new Error('OBJECT_STORAGE_CONFIG_ENCRYPTION_KEY 未配置');
     }
     return createHash('sha256').update(value, 'utf8').digest();
-  }
-
-  private requireActiveStorage(): {
-    config: ResolvedObjectStorageConfig;
-    clients: ObjectStorageClientPair;
-  } {
-    if (!this.activeConfig || !this.clients) {
-      throw new ServiceUnavailableException('对象存储未配置或未启用，请管理员先完成连接测试和保存');
-    }
-    return { config: this.activeConfig, clients: this.clients };
   }
 
   private maskSecret(value: string): string {

@@ -139,6 +139,42 @@ function createWalletService(store: ReturnType<typeof createTestStore>) {
 }
 
 describe('WalletService reservations', () => {
+  it('checks the transaction guard before deducting and retains the reservation on rejection', async () => {
+    const store = createTestStore();
+    const service = createWalletService(store);
+    await service.preDeduct('user-1', 2, 'image:task:0');
+    const guard = jest.fn().mockRejectedValue(new Error('lease lost'));
+    await expect(service.settle('user-1', 2, 'image:task:0', 'image', {}, guard)).rejects.toThrow('lease lost');
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(store.wallet.balance.toNumber()).toBe(10);
+    expect(store.transactions).toHaveLength(0);
+    await expect(service.settle('user-1', 2, 'image:task:0', 'image')).resolves.toMatchObject({ success: true });
+    expect(store.wallet.balance.toNumber()).toBe(8);
+  });
+  it('accepts a previously settled image without requiring another reservation or balance', async () => {
+    const store = createTestStore();
+    const service = createWalletService(store);
+    await service.preDeduct('user-1', 10, 'image:task:0');
+    await service.settle('user-1', 10, 'image:task:0', 'image');
+    await expect(service.preDeduct('user-1', 10, 'image:task:0')).resolves.toMatchObject({
+      message: '已结算（幂等返回）', lockedAmount: 0,
+    });
+    expect(store.redis.setPreDeductCalls).toBe(1);
+    expect(store.wallet.balance.toNumber()).toBe(0);
+  });
+  it('runs the result callback within the ledger transaction on first and repeated settlement', async () => {
+    const store = createTestStore();
+    const service = createWalletService(store);
+    await service.preDeduct('user-1', 2, 'image:task:0');
+    const guard = jest.fn();
+    const save = jest.fn();
+    await service.settle('user-1', 2, 'image:task:0', 'image', {}, guard, save);
+    await service.settle('user-1', 2, 'image:task:0', 'image', {}, guard, save);
+    expect(guard).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(store.transactions).toHaveLength(1);
+    expect(store.wallet.balance.toNumber()).toBe(8);
+  });
   it('checks available balance after existing reservations without creating another one', async () => {
     const store = createTestStore();
     const service = createWalletService(store);

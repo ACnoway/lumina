@@ -1791,7 +1791,7 @@ export default function AdminPage() {
                   </p>
                   <h3 className="mt-1 font-semibold text-gray-800">对象存储（S3 兼容）</h3>
                   <p className="mt-1 max-w-3xl text-xs leading-5 text-gray-500">
-                    支持 AWS S3、MinIO、Cloudflare R2 等服务。保存前会验证已有 Bucket，系统不会自动创建 Bucket；更换 Endpoint 或 Bucket 时会迁移已记录的图片对象。
+                    支持 AWS S3、MinIO、Cloudflare R2 等服务。保存前会验证已有 Bucket，不会自动创建；更换 Endpoint 或 Bucket 时会复制应用对象并保留源文件。迁移期间暂不可上传或删除对象。
                   </p>
                 </div>
                 <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${objectStorage?.enabled ? "bg-emerald-100 text-emerald-700" : "bg-gray-100 text-gray-500"}`}>

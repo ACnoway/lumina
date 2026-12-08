@@ -218,6 +218,8 @@ model ImageGeneration {
   id     String @id @default(cuid())
   userId String
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  requestKey String? @db.VarChar(128)
+  requestHash String? @db.VarChar(64)
   
   prompt       String @db.Text
   originalPrompt String? @db.Text  // 用户原始输入（优化前）
@@ -229,6 +231,7 @@ model ImageGeneration {
   provider     String // 实际上游供应商名
   
   status       ImageStatus @default(PENDING)
+  leaseToken   String? // 当前 worker 租约令牌，用于隔离过期 worker
   
   // 生成参数
   width        Int?
@@ -253,6 +256,7 @@ model ImageGeneration {
   updatedAt DateTime @updatedAt
   
   @@index([userId])
+  @@unique([userId, requestKey])
   @@index([status])
   @@index([createdAt])
   @@map("image_generations")
@@ -555,4 +559,21 @@ model AuditLog {
   @@index([action])
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+// Coordination persists across process crashes; unresolved writes prevent migration.
+model ObjectStorageMigrationState {
+  id        Int     @id
+  migrating Boolean @default(false)
+
+  @@map("object_storage_migration_state")
+}
+
+model ObjectStorageWrite {
+  id        String   @id
+  objectKey String
+  operation String
+  createdAt DateTime @default(now())
+
+  @@map("object_storage_writes")
 }

@@ -10,7 +10,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../redis/redis.service';
 import { AuditService } from '../audit/audit.service';
 import { Decimal } from '@prisma/client/runtime/library';
-import { TransactionType, Wallet, WalletTransaction } from '@prisma/client';
+import { Prisma, TransactionType, Wallet, WalletTransaction } from '@prisma/client';
 import type { GetTransactionDetailResponse } from '@lumina/shared';
 import { WALLET_PREDEDUCT_TTL_SECONDS } from './billing-constants';
 
@@ -131,6 +131,16 @@ export class WalletService {
     const redisKey = `${this.PREDEDUCT_KEY_PREFIX}${userId}:${idempotencyKey}`;
 
     return this.withWalletLock(userId, async () => {
+      // A prior attempt may have committed its ledger entry before it could
+      // finish recording the result. Never demand a second reservation.
+      const existingSettlement = await this.prisma.walletTransaction.findUnique({ where: { idempotencyKey } });
+      if (existingSettlement) {
+        const wallet = await this.getWallet(userId);
+        if (existingSettlement.walletId !== wallet.id) {
+          throw new BadRequestException('幂等键已被其他钱包使用');
+        }
+        return { success: true, message: '已结算（幂等返回）', lockedAmount: 0 };
+      }
       // 幂等检查必须位于用户锁内，避免并发请求同时通过检查。
       const existingPreDeduct = await this.redis.get(redisKey);
       if (existingPreDeduct) {
@@ -202,6 +212,8 @@ export class WalletService {
     idempotencyKey: string,
     reason: string,
     metadata?: any,
+    transactionGuard?: (tx: Prisma.TransactionClient) => Promise<void>,
+    transactionCommit?: (tx: Prisma.TransactionClient) => Promise<void>,
   ): Promise<SettleResult> {
     if (!Number.isFinite(actualAmount) || actualAmount < 0) {
       throw new BadRequestException('结算金额不能小于0');
@@ -221,6 +233,13 @@ export class WalletService {
         const wallet = await this.getWallet(userId);
         if (existingTransaction.walletId !== wallet.id) {
           throw new BadRequestException('幂等键已被其他钱包使用');
+        }
+
+        if (transactionCommit) {
+          await this.prisma.$transaction(async (tx) => {
+            if (transactionGuard) await transactionGuard(tx);
+            await transactionCommit(tx);
+          });
         }
 
         this.logger.log(
@@ -246,6 +265,7 @@ export class WalletService {
       // 使用数据库条件更新作为最后一道资金安全边界。即使锁过期或有其他进程直接写库，
       // 也不会允许余额被扣成负数或发生丢失更新。
       const result = await this.prisma.$transaction(async (tx) => {
+        if (transactionGuard) await transactionGuard(tx);
         const wallet = await tx.wallet.findUnique({
           where: { userId },
         });
@@ -287,6 +307,8 @@ export class WalletService {
             idempotencyKey,
           },
         });
+
+        if (transactionCommit) await transactionCommit(tx);
 
         return { transaction, newBalance: updatedWallet.balance };
       });

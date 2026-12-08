@@ -9,6 +9,7 @@ import {
   Logger,
   UseInterceptors,
   UploadedFile,
+  Headers,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -17,6 +18,7 @@ import {
   ApiQuery,
   ApiConsumes,
   ApiBody,
+  ApiHeader,
 } from '@nestjs/swagger';
 import { ImageService } from './image.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -55,6 +57,7 @@ export class ImageController {
 
   @Post('generate')
   @ApiOperation({ summary: '创建生图任务（异步处理）' })
+  @ApiHeader({ name: 'Idempotency-Key', required: false, description: '同一用户的唯一请求标识；重试时使用相同值' })
   @ApiConsumes('application/json', 'multipart/form-data')
   @ApiBody({
     schema: {
@@ -86,11 +89,18 @@ export class ImageController {
     @CurrentUser() user: User,
     @Body() dto: CreateImageTaskDto,
     @UploadedFile() referenceImage?: UploadedChatImage,
+    @Headers('idempotency-key') requestKey?: string,
   ) {
     this.logger.log(
       `创建生图任务: userId=${user.id}, model=${dto.model}`,
     );
-    return this.imageService.createImageTask(user.id, dto, referenceImage);
+    return this.imageService.createImageTask(user.id, dto, referenceImage, requestKey);
+  }
+
+  @Get('requests/:key')
+  @ApiOperation({ summary: '查询生图请求是否已创建任务' })
+  async getRequest(@CurrentUser() user: User, @Param('key') key: string) {
+    return this.imageService.getImageRequest(user.id, key);
   }
 
   @Get('tasks/:id')

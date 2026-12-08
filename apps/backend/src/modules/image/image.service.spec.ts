@@ -150,6 +150,8 @@ function createService() {
   };
   const queue = {
     enqueue: jest.fn().mockResolvedValue(undefined),
+    ensureEnqueued: jest.fn().mockResolvedValue(undefined),
+    processingBatch: jest.fn().mockResolvedValue([]),
     take: jest.fn(),
     acknowledge: jest.fn(),
   };
@@ -169,6 +171,116 @@ function createService() {
 }
 
 describe('ImageService durable queue integration', () => {
+  it('cleans terminal or deleted processing entries without touching live tasks', async () => {
+    const { service, prisma, queue } = createService();
+    queue.processingBatch.mockResolvedValue(['running', 'waiting', 'done', 'failed', 'gone', 'done']);
+    prisma.imageGeneration.findMany.mockResolvedValue([
+      { id: 'running', status: 'PROCESSING' },
+      { id: 'waiting', status: 'PENDING' },
+      { id: 'done', status: 'SUCCESS' },
+      { id: 'failed', status: 'FAILED' },
+    ]);
+    await (service as any).cleanFinishedProcessingEntries();
+    expect(queue.processingBatch).toHaveBeenCalledWith(256);
+    expect(queue.acknowledge.mock.calls.map(([id]) => id)).toEqual(['done', 'failed', 'gone']);
+    expect(prisma.imageGeneration.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ['running', 'waiting', 'done', 'failed', 'gone'] } },
+      select: { id: true, status: true },
+    });
+  });
+  it('renews a running task lease while work is in progress', async () => {
+    jest.useFakeTimers();
+    const { service, prisma } = createService();
+    let finish!: () => void;
+    let started!: () => void;
+    const workStarted = new Promise<void>((resolve) => { started = resolve; });
+    jest.spyOn(service as any, 'processImageTask').mockImplementation(() => {
+      started();
+      return new Promise<void>((resolve) => { finish = resolve; });
+    });
+    try {
+      const work = service.processQueuedTask('task-1');
+      await workStarted;
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(prisma.imageGeneration.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ id: 'task-1', status: 'PROCESSING', leaseToken: expect.any(String) }),
+        data: { updatedAt: expect.any(Date) },
+      }));
+      finish();
+      await work;
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  it('periodically checks for stalled work without overlapping scans', async () => {
+    const { service } = createService();
+    let finish!: () => void;
+    const recover = jest.spyOn(service as any, 'recoverQueuedTasks').mockImplementation(
+      () => new Promise<void>((resolve) => { finish = resolve; }),
+    );
+    const first = (service as any).scheduleRecovery();
+    await (service as any).scheduleRecovery();
+    expect(recover).toHaveBeenCalledTimes(1);
+    finish();
+    await first;
+    recover.mockResolvedValueOnce(undefined);
+    await (service as any).scheduleRecovery();
+    expect(recover).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses a stale timestamp predicate and atomically restores abandoned tasks', async () => {
+    const { service, prisma, queue } = createService();
+    prisma.imageGeneration.findMany
+      .mockResolvedValueOnce([{ id: 'pending' }])
+      .mockResolvedValueOnce([{ id: 'stalled', parameters: { retryCount: 0 } }]);
+    await (service as any).recoverQueuedTasks();
+    expect(prisma.imageGeneration.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 'stalled', status: 'PROCESSING', updatedAt: { lt: expect.any(Date) } }),
+      data: expect.objectContaining({ status: 'PENDING', leaseToken: null }),
+    }));
+    expect(prisma.$transaction).toHaveBeenCalled();
+    expect(queue.ensureEnqueued).toHaveBeenCalledWith('stalled');
+    expect(queue.ensureEnqueued).toHaveBeenCalledWith('pending');
+  });
+
+  it('does not retry when a heartbeat wins the stale-task race', async () => {
+    const { service, prisma, queue } = createService();
+    prisma.imageGeneration.updateMany.mockResolvedValueOnce({ count: 0 });
+    await (service as any).retryOrFail('task-1', {}, 'stale', new Date());
+    expect(prisma.imageGenerationImage.updateMany).not.toHaveBeenCalled();
+    expect(queue.ensureEnqueued).not.toHaveBeenCalled();
+  });
+
+  it('prevents an expired worker from storing, charging or refunding after the upstream response', async () => {
+    const { service, prisma, wallet, providers, minio } = createService();
+    let activeLease = true;
+    prisma.imageGeneration.updateMany.mockImplementation(async ({ where }) => ({
+      count: where.leaseToken && !activeLease ? 0 : 1,
+    }));
+    providers.resolveUpstream.mockResolvedValue({
+      provider: { name: 'provider-1', config: {}, apiFormat: 'openai_image' },
+      upstreamModel: { upstreamModelId: 'upstream-image' },
+      recordResult: jest.fn().mockResolvedValue(undefined),
+    });
+    let releaseUpstream!: (value: unknown) => void;
+    let upstreamStarted!: () => void;
+    const started = new Promise<void>((resolve) => { upstreamStarted = resolve; });
+    (service as any).callOpenAIImage = jest.fn().mockImplementation(() => {
+      upstreamStarted();
+      return new Promise((resolve) => { releaseUpstream = resolve; });
+    });
+    const work = service.processQueuedTask('task-1');
+    await started;
+    activeLease = false;
+    releaseUpstream({ imageBuffer: Buffer.from('image') });
+    await work;
+    expect(minio.upload).not.toHaveBeenCalled();
+    expect(wallet.settle).not.toHaveBeenCalled();
+    expect(wallet.refund).not.toHaveBeenCalled();
+    expect(prisma.imageGenerationImage.update).not.toHaveBeenCalled();
+  });
+
   it('rejects insufficient funds or a full queue before storing a reference image', async () => {
     const { service, prisma, providers, minio, wallet } = createService();
     providers.getPlatformModelByName.mockResolvedValue({ ...imageModel, supportsReferenceImage: true });
@@ -463,7 +575,7 @@ describe('ImageService durable queue integration', () => {
 
     await service.processQueuedTask('task-1');
 
-    expect(prisma.imageGeneration.update).toHaveBeenCalledWith(
+    expect(prisma.imageGeneration.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ status: 'PENDING', cost: 0 }),
       }),

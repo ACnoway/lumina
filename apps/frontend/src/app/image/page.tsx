@@ -6,6 +6,7 @@ import type { ImageStatus, ImageTaskDto, PlatformModelDto } from '@lumina/shared
 import { ApiError } from '@/lib/api-client';
 import { readBrowserStorage, removeBrowserStorage, writeBrowserStorage } from '@/lib/browser-storage';
 import { imageApi, type ImageTaskResponse } from '@/lib/image-api';
+import { forgetImageRequestKey, imageRequestKey, imageRequestPersistenceAvailable, pendingImageRequestKeys } from '@/lib/image-request-key';
 import { formatImageModelPricing, formatPhoton } from '@/lib/model-pricing';
 import { walletApi } from '@/lib/wallet-api';
 import AppHeader from '@/components/AppHeader';
@@ -187,6 +188,7 @@ export default function ImagePage() {
   const [balanceLoaded, setBalanceLoaded] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [recoveringRequests, setRecoveringRequests] = useState(true);
   const [polling, setPolling] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -314,6 +316,57 @@ export default function ImagePage() {
       void pollTask(activeTaskId);
     }
 
+    async function recoverRequests() {
+      const keys = pendingImageRequestKeys();
+      let recovered: ImageTask | null = null;
+      let unconfirmed = keys.length > 20;
+      const recentKeys = keys.slice(-20);
+      const lookups = await Promise.all(recentKeys.map(async (key) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const found = await Promise.race([
+            imageApi.getRequest(key),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('timeout')), 5000);
+            }),
+          ]);
+          return { key, found };
+        } catch {
+          return { key, found: null };
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }));
+      for (const { key, found: result } of lookups) {
+        if (result) {
+          const found = normalizeTask(result);
+          if (cancelled) return;
+          if (!activeTaskId) writeBrowserStorage(ACTIVE_TASK_STORAGE_KEY, found.id);
+          forgetImageRequestKey(key);
+          recovered = found;
+        } else {
+          // A 404 can race with an in-flight create; retain the key for retries.
+          unconfirmed = true;
+        }
+      }
+      if (cancelled) return;
+      if (recovered) {
+        void loadHistory();
+        void loadBalance();
+        if (!activeTaskId) {
+          setTask(recovered);
+          if (recovered.status === 'PENDING' || recovered.status === 'PROCESSING') {
+            writeBrowserStorage(ACTIVE_TASK_STORAGE_KEY, recovered.id);
+            void pollTask(recovered.id);
+          }
+        }
+        setNotice('已恢复此前提交的生图任务，请在历史记录中查看');
+      }
+      if (unconfirmed) setError('此前的生图请求结果尚未确认，请先查看历史；相同参数重试会继续使用原请求标识');
+      setRecoveringRequests(false);
+    }
+    void recoverRequests();
+
     return () => {
       cancelled = true;
       pollRunRef.current += 1;
@@ -367,28 +420,37 @@ export default function ImagePage() {
 
   async function handleGenerate() {
     const input = prompt.trim();
-    if (!input || !selectedModel || submitting || polling) return;
+    if (!input || !selectedModel || submitting || polling || recoveringRequests) return;
 
     setSubmitting(true);
     setError('');
     setNotice('');
+    let requestKey: string | undefined;
     try {
+      const request = {
+        prompt: input,
+        originalPrompt: originalPrompt || undefined,
+        negativePrompt: negativePrompt.trim() || undefined,
+        model: selectedModel,
+        aspectRatio,
+        imageCount,
+      };
+      requestKey = await imageRequestKey(request, referenceImage || undefined);
       const createdTask = normalizeTask(
-        await imageApi.generate({
-          prompt: input,
-          originalPrompt: originalPrompt || undefined,
-          negativePrompt: negativePrompt.trim() || undefined,
-          model: selectedModel,
-          aspectRatio,
-          imageCount,
-        }, referenceImage || undefined),
+        await imageApi.generate(request, referenceImage || undefined, requestKey),
       );
       setTask(createdTask);
       writeBrowserStorage(ACTIVE_TASK_STORAGE_KEY, createdTask.id);
+      forgetImageRequestKey(requestKey);
       void loadBalance();
       await pollTask(createdTask.id);
     } catch (generateError) {
-      setError(getErrorMessage(generateError, '创建生图任务失败'));
+      if (requestKey && generateError instanceof ApiError && generateError.status === 409) {
+        setError('请求标识与生图参数不一致，请刷新并查看历史，确认此前任务后再试');
+      } else {
+        const storageWarning = imageRequestPersistenceAvailable() ? '' : '。浏览器存储不可用，刷新后不能自动恢复请求';
+        setError(`${getErrorMessage(generateError, '创建生图任务失败')}；结果可能尚未确认，请先查看历史，相同参数重试会复用原请求${storageWarning}`);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -419,7 +481,7 @@ export default function ImagePage() {
     }
   }
 
-  const busy = submitting || optimizing || polling;
+  const busy = submitting || optimizing || polling || recoveringRequests;
   const hasModels = models.length > 0;
   const selectedModelInfo = models.find((model) => model.name === selectedModel);
   const selectedImagePricing =
