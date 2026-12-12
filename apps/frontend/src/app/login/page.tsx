@@ -2,9 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { apiClient } from '@/lib/api-client';
 import { saveAuth } from '@/lib/auth';
+import { navigateAfterLogin } from '@/lib/auth-navigation';
 import type { LoginResponse } from '@lumina/shared';
 import { AuthField, AuthLayout, AuthMessage, VerificationCodeField, authInputClassName, authPrimaryButtonClassName } from '@/components/AuthLayout';
 
@@ -16,7 +16,6 @@ function looksLikeAccount(value: string): boolean {
 }
 
 export default function LoginPage() {
-  const router = useRouter();
   const [mode, setMode] = useState<LoginMode>('password');
   const [codeChannel, setCodeChannel] = useState<CodeChannel>('sms');
   const [account, setAccount] = useState('');
@@ -60,7 +59,8 @@ export default function LoginPage() {
     setLoading(true);
     try {
       const response = await apiClient.post<LoginResponse>('/auth/password-login', { account: account.trim(), password });
-      saveAuth(response); router.replace('/');
+      saveAuth(response);
+      navigateAfterLogin();
     } catch (err: unknown) { setError(err instanceof Error ? err.message : '登录失败'); }
     finally { setLoading(false); }
   }
@@ -71,7 +71,8 @@ export default function LoginPage() {
     setLoading(true);
     try {
       const response = await apiClient.post<LoginResponse>('/auth/login', { account: account.trim(), code });
-      saveAuth(response); router.replace('/');
+      saveAuth(response);
+      navigateAfterLogin();
     } catch (err: unknown) { setError(err instanceof Error ? err.message : '登录失败'); }
     finally { setLoading(false); }
   }

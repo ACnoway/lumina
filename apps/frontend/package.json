@@ -9,7 +9,7 @@
     "start": "next start",
     "lint": "next lint",
     "lint:fix": "next lint --fix",
-    "test": "node src/lib/reliability.test.mjs && node src/lib/image-request-key.test.mjs",
+    "test": "node src/lib/reliability.test.mjs && node src/lib/image-request-key.test.mjs && node src/lib/auth-navigation.test.mjs",
     "clean": "rm -rf .next dist"
   },
   "dependencies": {
