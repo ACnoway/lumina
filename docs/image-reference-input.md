@@ -31,6 +31,7 @@
 | --- | --- | --- |
 | `prompt` | 是 | 生成描述或图片修改要求，最多 4000 字符 |
 | `model` | 是 | 已启用的 IMAGE 平台模型名 |
+| `projectId` | 否 | 当前用户的[生图项目](image-workspaces.md) ID，省略时保存在未分组；JSON 和 multipart 均支持 |
 | `referenceImage` | 否 | 一个 JPEG、PNG 或 WebP 文件，最大 5 MiB |
 | `negativePrompt` | 否 | 反向提示词，上游是否生效取决于接口能力 |
 | `originalPrompt` | 否 | 优化前的提示词 |
