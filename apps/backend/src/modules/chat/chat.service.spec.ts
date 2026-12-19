@@ -128,6 +128,9 @@ describe('ChatService', () => {
     expect(adapter.chatStream).toHaveBeenCalledWith(expect.objectContaining({ maxTokens: 3000 }), expect.anything());
     expect(wallet.settle).toHaveBeenCalledWith('user-1', 0.31, 'chat:session-1:message-1', '聊天: chat', expect.anything());
     expect(response.write).toHaveBeenCalledWith(expect.stringContaining('"cost":0.31'));
+    expect(prisma.chatMessage.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ role: 'ASSISTANT', inputTokens: 1, outputTokens: 3100, usageEstimated: false }),
+    });
   });
 
   it('estimates missing stream usage and does not turn a completed charge into a failed response when provider status recording fails', async () => {
@@ -202,6 +205,9 @@ describe('ChatService', () => {
     expect(wallet.settle).toHaveBeenCalledTimes(1);
     expect(wallet.refund).not.toHaveBeenCalled();
     expect(recordResult).toHaveBeenCalledWith(false);
+    expect(prisma.chatMessage.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ role: 'ASSISTANT', inputTokens: expect.any(Number), outputTokens: expect.any(Number), usageEstimated: true }),
+    });
     expect(response.write).toHaveBeenCalledWith(expect.stringContaining('"cost":'));
     expect(response.write).toHaveBeenCalledWith(expect.stringContaining('"type":"error"'));
   });
@@ -215,6 +221,7 @@ describe('ChatService', () => {
         role: 'ASSISTANT',
         content: '你好',
         tokens: 12,
+        inputTokens: 8, outputTokens: 4, usageEstimated: false,
         cost: new Decimal('0.0123'),
         createdAt,
         attachments: [],
@@ -228,6 +235,7 @@ describe('ChatService', () => {
           role: 'ASSISTANT',
           content: '你好',
           tokens: 12,
+          inputTokens: 8, outputTokens: 4, usageEstimated: false,
           cost: 0.0123,
           createdAt,
           attachments: [],

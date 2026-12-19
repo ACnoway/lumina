@@ -80,7 +80,7 @@ body {
 .chat-markdown ul,
 .chat-markdown ol,
 .chat-markdown blockquote,
-.chat-markdown pre,
+.chat-markdown .chat-code,
 .chat-markdown table {
   margin-top: 0.65rem;
   margin-bottom: 0.65rem;
@@ -143,11 +143,17 @@ body {
 
 .chat-markdown pre {
   overflow-x: auto;
-  border-radius: 0.5rem;
-  background: rgba(17, 24, 39, 0.92);
+  margin: 0;
   padding: 0.75rem;
-  color: #f9fafb;
+  tab-size: 4;
 }
+
+.chat-code :is(.comment, .prolog, .doctype) { color: #94a3b8; }
+.chat-code :is(.keyword, .tag, .boolean, .important) { color: #c4b5fd; }
+.chat-code :is(.string, .attr-value, .char, .regex) { color: #86efac; }
+.chat-code :is(.function, .class-name, .builtin) { color: #7dd3fc; }
+.chat-code :is(.number, .constant, .property, .attr-name) { color: #fdba74; }
+.chat-code :is(.operator, .selector, .variable) { color: #f9a8d4; }
 
 .chat-markdown pre code {
   font-size: 0.8125rem;

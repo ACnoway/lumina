@@ -39,6 +39,7 @@ export type SSEEvent =
   | { type: 'content'; content: string }
   | {
       type: 'done';
+      usageEstimated?: boolean;
       usage: {
         inputTokens: number;
         outputTokens: number;

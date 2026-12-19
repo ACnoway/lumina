@@ -370,6 +370,9 @@ function ChatPageContent() {
                         ...m,
                         content: aiContent,
                         tokens: event.usage.totalTokens,
+                        inputTokens: event.usage.inputTokens,
+                        outputTokens: event.usage.outputTokens,
+                        usageEstimated: event.usageEstimated,
                         cost: event.cost,
                       }
                     : m,

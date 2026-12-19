@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import type { ChatMessage } from '@/lib/chat-types';
-import { formatPhoton } from '@/lib/model-pricing';
+import UiIcon from '@/components/UiIcon';
 import MarkdownContent from './MarkdownContent';
 
 interface MessageListProps {
@@ -94,17 +94,32 @@ function MessageBubble({ message }: { message: ChatMessage }) {
         ) : (
           <MarkdownContent content={message.content} />
         )}
-        {/* token 和本次实际费用 */}
-        {!isPending &&
-          !isError &&
-          (message.tokens !== null || message.cost !== null) && (
-            <div className="ui-caption mt-2 border-t border-gray-100 pt-2">
-              {message.tokens !== null && `${message.tokens} tokens`}
-              {message.tokens !== null && message.cost != null && ' · '}
-              {message.cost != null && `实际费用 ${formatPhoton(message.cost)}`}
-            </div>
-          )}
+        {!isPending && !isError && <TokenUsage message={message} />}
       </div>
+    </div>
+  );
+}
+
+function TokenUsage({ message }: { message: ChatMessage }) {
+  const { inputTokens, outputTokens, tokens, usageEstimated } = message;
+  const split = inputTokens != null && outputTokens != null;
+  if (!split && tokens == null) return null;
+  const label = (usageEstimated ? '估算：' : '') + (split
+    ? `输入 ${inputTokens} Token，输出 ${outputTokens} Token`
+    : `合计 ${tokens} Token`);
+  return (
+    <div className="mt-1.5 flex items-center gap-2 text-[11px] leading-4 tabular-nums text-slate-500" title={label}>
+      <span className="sr-only">{label}</span>
+      <span aria-hidden="true" className="flex flex-wrap items-center gap-x-2">
+        {usageEstimated && '≈'}
+        {split ? (
+          <>
+            <span className="inline-flex items-center"><UiIcon name="input" className="h-3.5 w-3.5" />{inputTokens.toLocaleString()}</span>
+            <span className="inline-flex items-center"><UiIcon name="output" className="h-3.5 w-3.5" />{outputTokens.toLocaleString()}</span>
+          </>
+        ) : tokens?.toLocaleString()}
+        <span>Token</span>
+      </span>
     </div>
   );
 }

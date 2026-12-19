@@ -299,6 +299,9 @@ export interface ChatMessageDto {
   role: MessageRole;
   content: string;
   tokens: number | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  usageEstimated?: boolean | null;
   cost: number | null;
   createdAt: string;
   attachments?: ChatAttachmentDto[];
