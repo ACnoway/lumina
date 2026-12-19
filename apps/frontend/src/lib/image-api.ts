@@ -1,6 +1,9 @@
 import type {
   CreateImageTaskDto,
   ImageHistoryResponse,
+  ImageProjectArtworksDto,
+  ImageProjectDto,
+  ImageProjectLayoutDto,
   ImageTaskDto,
   OptimizePromptResponse,
   PlatformModelDto,
@@ -45,7 +48,40 @@ export const imageApi = {
     return new File([blob], `lumina-${taskId}-${sequence + 1}.${blob.type.split('/')[1]}`, { type: blob.type });
   },
 
-  getHistory(page = 1, limit = 12): Promise<ImageHistoryResponse> {
-    return apiClient.get(`/image/history?page=${page}&limit=${limit}`);
+  getHistory(page = 1, limit = 12, projectId?: string): Promise<ImageHistoryResponse> {
+    const scope = projectId ? `&projectId=${encodeURIComponent(projectId)}` : '';
+    return apiClient.get(`/image/history?page=${page}&limit=${limit}${scope}`);
+  },
+
+  projects(): Promise<ImageProjectDto[]> {
+    return apiClient.get('/image/projects');
+  },
+
+  createProject(name: string): Promise<ImageProjectDto> {
+    return apiClient.post('/image/projects', { name });
+  },
+
+  renameProject(id: string, name: string): Promise<ImageProjectDto> {
+    return apiClient.patch(`/image/projects/${encodeURIComponent(id)}`, { name });
+  },
+
+  deleteProject(id: string): Promise<{ ok: true }> {
+    return apiClient.delete(`/image/projects/${encodeURIComponent(id)}`);
+  },
+
+  fileTask(taskId: string, projectId: string): Promise<{ ok: true }> {
+    return apiClient.patch(`/image/tasks/${encodeURIComponent(taskId)}/project`, { projectId });
+  },
+
+  artworks(id: string): Promise<ImageProjectArtworksDto> {
+    return apiClient.get(`/image/projects/${encodeURIComponent(id)}/artworks`);
+  },
+
+  layout(id: string): Promise<ImageProjectLayoutDto> {
+    return apiClient.get(`/image/projects/${encodeURIComponent(id)}/layout`);
+  },
+
+  saveLayout(id: string, data: ImageProjectLayoutDto): Promise<{ revision: number }> {
+    return apiClient.put(`/image/projects/${encodeURIComponent(id)}/layout`, data);
   },
 };

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type {
   GetSessionsResponse,
+  ImageProjectDto,
   ImageStatus,
   ImageTaskDto,
 } from "@lumina/shared";
@@ -263,6 +264,9 @@ function LoadingCards({ count = 4 }: { count?: number }) {
 export default function HistoryPage() {
   const [chatPage, setChatPage] = useState(1);
   const [imagePage, setImagePage] = useState(1);
+  const [projects, setProjects] = useState<ImageProjectDto[]>([]);
+  const [projectFilter, setProjectFilter] = useState<string | null>(null);
+  const [projectError, setProjectError] = useState(false);
   const [chatData, setChatData] = useState<
     PaginatedData<GetSessionsResponse["sessions"][number]>
   >({
@@ -311,12 +315,13 @@ export default function HistoryPage() {
   }, [chatPage]);
 
   const loadImages = useCallback(async () => {
+    if (projectFilter === null) return;
     const requestId = ++imageRequestRef.current;
     setLoadingImages(true);
     setImageError("");
 
     try {
-      const response = await imageApi.getHistory(imagePage, PAGE_SIZE);
+      const response = await imageApi.getHistory(imagePage, PAGE_SIZE, projectFilter);
       if (requestId !== imageRequestRef.current) return;
 
       setImageData({
@@ -332,7 +337,17 @@ export default function HistoryPage() {
     } finally {
       if (requestId === imageRequestRef.current) setLoadingImages(false);
     }
-  }, [imagePage]);
+  }, [imagePage, projectFilter]);
+
+  useEffect(() => {
+    let active = true;
+    const requested = new URLSearchParams(window.location.search).get('project') ?? '';
+    setProjectFilter(/^[\w-]{1,64}$/.test(requested) ? requested : '');
+    imageApi.projects().then((list) => {
+      if (active) setProjects(list);
+    }).catch(() => { if (active) setProjectError(true); });
+    return () => { active = false; };
+  }, []);
 
   async function handleCopyPrompt(copyKey: string, value: string) {
     if (!value) return;
@@ -418,22 +433,37 @@ export default function HistoryPage() {
           )}
         </section>
 
-        <section className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm sm:p-6">
-          <div className="mb-5 flex items-start justify-between gap-4">
+        <section id="images" className="scroll-mt-4 rounded-2xl border border-gray-200 bg-white p-5 shadow-sm sm:p-6">
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
             <div>
               <p className="text-xs font-semibold uppercase tracking-[0.18em] text-gray-400">
                 Images
               </p>
               <h2 className="mt-1 text-xl font-semibold">生图记录</h2>
             </div>
+            <select className="h-11 w-full min-w-0 truncate rounded-xl border bg-white px-3 text-sm sm:ml-auto sm:w-60" aria-label="按项目筛选生图记录"
+              value={projectFilter ?? ''} onChange={(event) => {
+                const value = event.target.value;
+                imageRequestRef.current += 1;
+                setLoadingImages(true);
+                setImagePage(1);
+                setProjectFilter(value);
+                window.history.replaceState(null, '', value ? `/history?project=${encodeURIComponent(value)}#images` : '/history#images');
+              }}>
+              <option value="">全部项目</option>
+              <option value="unfiled">未分组</option>
+              {projectFilter && projectFilter !== 'unfiled' && !projects.some((project) => project.id === projectFilter) && <option value={projectFilter}>指定项目</option>}
+              {projects.map((project) => <option key={project.id} value={project.id}>{project.name} · {project.taskCount} 次生成</option>)}
+            </select>
             <Link
               className="text-sm font-medium text-blue-600 hover:text-blue-700"
-              href="/image"
+              href={projectFilter ? `/image?project=${encodeURIComponent(projectFilter)}` : '/image'}
             >
               创作新图片
             </Link>
           </div>
 
+          {projectError && <p role="status" className="ui-caption mb-3">项目列表暂不可用，仍可查看全部记录。</p>}
           {loadingImages ? (
             <LoadingCards />
           ) : imageError ? (
@@ -458,6 +488,7 @@ export default function HistoryPage() {
                   >
                     <HistoryArtwork task={task} onPreview={setLightboxImage} />
                     <div className="p-4">
+                      <p className="ui-caption mb-2 truncate">{task.projectId ? projects.find((project) => project.id === task.projectId)?.name ?? '项目作品' : '未分组'}</p>
                       <Link href={`/image?task=${encodeURIComponent(task.id)}`} className="ui-button-secondary mb-3 w-full">
                         在生图工作台打开 →
                       </Link>

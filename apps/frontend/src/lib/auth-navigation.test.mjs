@@ -10,7 +10,7 @@ const code = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
 }).outputText;
 
 function runNavigation(search) {
-  const module = { exports: {} };
+  const loaded = { exports: {} };
   let destination;
   const window = {
     location: {
@@ -21,17 +21,19 @@ function runNavigation(search) {
   };
 
   vm.runInNewContext(code, {
-    module,
-    exports: module.exports,
+    module: loaded,
+    exports: loaded.exports,
     window,
     URL,
     URLSearchParams,
   }, { filename });
-  module.exports.navigateAfterLogin();
+  loaded.exports.navigateAfterLogin();
   return destination;
 }
 
 assert.equal(runNavigation('?from=%2Fimage%3Fmode%3Dcreate'), '/image?mode=create');
+assert.equal(runNavigation('?from=%2Fimage%3Fproject%3Dalpha'), '/image?project=alpha');
+assert.equal(runNavigation('?from=%2Fhistory%3Fproject%3Dunfiled'), '/history?project=unfiled');
 assert.equal(runNavigation(''), '/');
 assert.equal(runNavigation('?from=%2F%2Fevil.example%2Flogin'), '/');
 assert.equal(runNavigation('?from=%2F%5Cevil.example%2Flogin'), '/');

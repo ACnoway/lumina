@@ -26,9 +26,13 @@ const first = await moduleApi.imageRequestKey(data, reference([1, 2]));
 assert.equal(await moduleApi.imageRequestKey(data, reference([1, 2])), first);
 assert.notEqual(await moduleApi.imageRequestKey(data, reference([1, 3])), first);
 assert.notEqual(await moduleApi.imageRequestKey({ ...data, prompt: 'other' }, reference([1, 2])), first);
+const projectKey = await moduleApi.imageRequestKey({ ...data, projectId: 'landscapes' }, reference([1, 2]));
+assert.notEqual(projectKey, first);
+assert.notEqual(await moduleApi.imageRequestKey({ ...data, projectId: 'posters' }, reference([1, 2])), projectKey);
 
 // A new module instance represents a refreshed page in the same tab.
 moduleApi = load(storage);
+assert.equal(await moduleApi.imageRequestKey({ ...data, projectId: 'landscapes' }, reference([1, 2])), projectKey);
 assert.equal(await moduleApi.imageRequestKey(data, reference([1, 2])), first);
 assert.ok(Array.from(moduleApi.pendingImageRequestKeys()).includes(first));
 moduleApi.forgetImageRequestKey(first);

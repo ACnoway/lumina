@@ -29,8 +29,17 @@ export function middleware(request: NextRequest) {
   // 最终方案: 前端登录时将 token 也写入 cookie
   if (!token) {
     const loginUrl = new URL('/login', request.url);
-    const example = pathname === '/image' && findImageExample(request.nextUrl.searchParams.get('example'));
-    loginUrl.searchParams.set('from', example ? `/image?example=${example.id}` : pathname);
+    const { searchParams } = request.nextUrl;
+    const example = pathname === '/image' && findImageExample(searchParams.get('example'));
+    const project = searchParams.get('project');
+    const task = searchParams.get('task');
+    let from = pathname;
+    if (example) from = `/image?example=${example.id}`;
+    else if (pathname === '/image' && task && /^[\w-]{1,64}$/.test(task)) from = `/image?task=${task}`;
+    else if ((pathname === '/image' || pathname === '/history') && project && /^[\w-]{1,64}$/.test(project)) {
+      from = `${pathname}?project=${project}`;
+    }
+    loginUrl.searchParams.set('from', from);
     return NextResponse.redirect(loginUrl);
   }
 

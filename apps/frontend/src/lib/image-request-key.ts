@@ -61,6 +61,7 @@ async function fingerprintRequest(data: CreateImageTaskDto, reference?: File): P
     imageCount: data.imageCount ?? 1,
     referenceMimeType: reference?.type || null,
     referenceSize: reference?.size ?? null,
+    projectId: data.projectId || undefined,
   })));
   if (reference) update(new Uint8Array(await reference.arrayBuffer()));
   return `${(first >>> 0).toString(16)}-${(second >>> 0).toString(16)}`;

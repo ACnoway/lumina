@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import type { ImageStatus, ImageTaskDto, PlatformModelDto } from '@lumina/shared';
+import type { ImageProjectDto, ImageStatus, ImageTaskDto, PlatformModelDto } from '@lumina/shared';
 import { ApiError } from '@/lib/api-client';
 import { readBrowserStorage, removeBrowserStorage, writeBrowserStorage } from '@/lib/browser-storage';
 import { imageApi, type ImageTaskResponse } from '@/lib/image-api';
@@ -10,6 +10,10 @@ import { forgetImageRequestKey, imageRequestKey, imageRequestPersistenceAvailabl
 import { estimateImageCost, formatPhoton } from '@/lib/model-pricing';
 import { findImageExample, imageExamples } from '@/lib/image-examples';
 import { walletApi } from '@/lib/wallet-api';
+import { getStoredUser } from '@/lib/auth';
+import type { CanvasItem } from '@/lib/canvas-geometry';
+import ProjectBar from './ProjectBar';
+import ProjectCanvas from './ProjectCanvas';
 import AppHeader from '@/components/AppHeader';
 import UiIcon from '@/components/UiIcon';
 import ReferenceImagePreview from '@/components/ReferenceImagePreview';
@@ -20,6 +24,7 @@ import ImageLightbox, {
 
 const MODEL_STORAGE_KEY = 'lumina_image_model';
 const ACTIVE_TASK_STORAGE_KEY = 'lumina_image_active_task';
+const projectStorageKey = () => `lumina_image_project:${getStoredUser()?.id || 'session'}`;
 const POLL_INTERVAL_MS = 2500;
 const MAX_POLL_ATTEMPTS = 120;
 const ASPECT_RATIOS = [
@@ -31,6 +36,15 @@ const ASPECT_RATIOS = [
 ] as const;
 
 type AspectRatio = (typeof ASPECT_RATIOS)[number]['value'];
+type Draft = {
+  prompt: string;
+  originalPrompt: string;
+  negativePrompt: string;
+  referenceImage: File | null;
+  aspectRatio: AspectRatio;
+  imageCount: number;
+  model: string;
+};
 type ImageTask = Omit<ImageTaskDto, 'cost'> & { cost: number | null };
 type TaskImage = ImageTask['images'][number];
 
@@ -170,6 +184,19 @@ function getErrorMessage(error: unknown, fallback: string): string {
 }
 
 export default function ImagePage() {
+  const [projects, setProjects] = useState<ImageProjectDto[]>([]);
+  const [projectId, setProjectId] = useState('');
+  const [projectsError, setProjectsError] = useState('');
+  const [projectBusy, setProjectBusy] = useState(false);
+  const [layoutDirty, setLayoutDirty] = useState(false);
+  const [canvasRefresh, setCanvasRefresh] = useState(0);
+  const [fileTarget, setFileTarget] = useState('');
+  const [opening, setOpening] = useState(false);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const historyRequest = useRef(0);
+  const currentProject = useRef('');
+  const drafts = useRef(new Map<string, Draft>());
+  const selectedProject = projects.find((project) => project.id === projectId);
   const [models, setModels] = useState<PlatformModelDto[]>([]);
   const [selectedModel, setSelectedModel] = useState('');
   const [prompt, setPrompt] = useState('');
@@ -223,16 +250,58 @@ export default function ImagePage() {
   }, []);
 
   const loadHistory = useCallback(async () => {
+    const scope = currentProject.current;
+    const run = ++historyRequest.current;
     setLoadingHistory(true);
     try {
-      const response = await imageApi.getHistory();
+      const response = await imageApi.getHistory(1, 12, scope || 'unfiled');
+      if (run !== historyRequest.current) return;
       setHistory(response.items.map(normalizeTask));
+      setHistoryTotal(response.total);
+      if (scope) setProjects((list) => list.map((project) => project.id === scope
+        ? { ...project, taskCount: response.total } : project));
     } catch (loadError) {
-      setError(getErrorMessage(loadError, '加载生图历史失败'));
+      if (run === historyRequest.current) setError(getErrorMessage(loadError, '加载生图历史失败'));
     } finally {
-      setLoadingHistory(false);
+      if (run === historyRequest.current) setLoadingHistory(false);
     }
   }, []);
+
+  const activateProject = useCallback((id: string) => {
+    currentProject.current = id;
+    setProjectId(id);
+    writeBrowserStorage(projectStorageKey(), id);
+    setHistory([]);
+    setHistoryTotal(0);
+    setTask(null);
+    setFileTarget('');
+    setLightboxImage(null);
+    setError('');
+    setNotice('');
+    void loadHistory();
+  }, [loadHistory]);
+
+  function switchProject(id: string, deleted = false) {
+    // Drafts stay in memory, never in the layout or browser storage. Bound the
+    // number of retained files and release them when their project is removed.
+    const cache = drafts.current;
+    const draft = cache.get(id);
+    cache.delete(id);
+    if (!deleted) {
+      cache.set(projectId, { prompt, originalPrompt, negativePrompt, referenceImage, aspectRatio, imageCount, model: selectedModel });
+      if (cache.size > 8) cache.delete(cache.keys().next().value!);
+    }
+    setPrompt(draft?.prompt ?? '');
+    setOriginalPrompt(draft?.originalPrompt ?? '');
+    setNegativePrompt(draft?.negativePrompt ?? '');
+    setReferenceImage(draft?.referenceImage ?? null);
+    setReferenceError('');
+    setAspectRatio(draft?.aspectRatio ?? '1:1');
+    setImageCount(draft?.imageCount ?? 1);
+    if (draft?.model) setSelectedModel(draft.model);
+    activateProject(id);
+    window.history.replaceState(null, '', '/image');
+  }
 
   const pollTask = useCallback(
     async (taskId: string): Promise<void> => {
@@ -248,12 +317,16 @@ export default function ImagePage() {
           const currentTask = normalizeTask(await imageApi.getTask(taskId));
           if (runId !== pollRunRef.current) return;
 
+          if ((currentTask.projectId ?? '') !== currentProject.current) {
+            activateProject(currentTask.projectId ?? '');
+          }
           setTask(currentTask);
 
           if (currentTask.status === 'SUCCESS') {
             removeBrowserStorage(ACTIVE_TASK_STORAGE_KEY);
             setNotice('图片生成完成');
             setPolling(false);
+            setCanvasRefresh((n) => n + 1);
             void loadBalance();
             void loadHistory();
             return;
@@ -263,6 +336,7 @@ export default function ImagePage() {
             removeBrowserStorage(ACTIVE_TASK_STORAGE_KEY);
             setError(currentTask.errorMessage || '图片生成失败，请稍后重试');
             setPolling(false);
+            setCanvasRefresh((n) => n + 1);
             void loadBalance();
             void loadHistory();
             return;
@@ -285,7 +359,7 @@ export default function ImagePage() {
         setPolling(false);
       }
     },
-    [loadBalance, loadHistory],
+    [activateProject, loadBalance, loadHistory],
   );
 
   useEffect(() => {
@@ -313,7 +387,6 @@ export default function ImagePage() {
 
     void loadModels();
     void loadBalance();
-    void loadHistory();
 
     const params = new URLSearchParams(window.location.search);
     const example = findImageExample(params.get('example'));
@@ -323,11 +396,15 @@ export default function ImagePage() {
     }
 
     const activeTaskId = readBrowserStorage(ACTIVE_TASK_STORAGE_KEY);
-    if (activeTaskId) {
-      void pollTask(activeTaskId);
-    }
-
     async function recoverRequests() {
+      const list = await imageApi.projects().catch((reason) => {
+        if (!cancelled) setProjectsError(getErrorMessage(reason, '加载项目失败'));
+        return [] as ImageProjectDto[];
+      });
+      if (cancelled) return;
+      setProjects(list);
+      const saved = params.get('project') ?? readBrowserStorage(projectStorageKey());
+      const selectedId = list.find((project) => project.id === saved)?.id ?? '';
       const keys = pendingImageRequestKeys();
       let recovered: ImageTask | null = null;
       let unconfirmed = keys.length > 20;
@@ -352,7 +429,6 @@ export default function ImagePage() {
         if (result) {
           const found = normalizeTask(result);
           if (cancelled) return;
-          if (!activeTaskId) writeBrowserStorage(ACTIVE_TASK_STORAGE_KEY, found.id);
           forgetImageRequestKey(key);
           recovered = found;
         } else {
@@ -361,37 +437,37 @@ export default function ImagePage() {
         }
       }
       if (cancelled) return;
-      if (recovered) {
-        void loadHistory();
-        void loadBalance();
-        if (!activeTaskId) {
-          setTask(recovered);
-          if (recovered.status === 'PENDING' || recovered.status === 'PROCESSING') {
-            writeBrowserStorage(ACTIVE_TASK_STORAGE_KEY, recovered.id);
-            void pollTask(recovered.id);
-          }
-        }
-        setNotice('已恢复此前提交的生图任务，请在历史记录中查看');
-      }
       const requestedTask = params.get('task');
-      if (requestedTask && /^[a-zA-Z0-9_-]{1,128}$/.test(requestedTask)) {
-        if (activeTaskId || recovered) {
-          setNotice('已优先恢复先前的任务，完成后可从历史记录打开其他作品。');
-        } else {
-          try {
-            const selected = normalizeTask(await imageApi.getTask(requestedTask));
-            if (cancelled) return;
-            setTask(selected);
-            if (selected.status === 'PENDING' || selected.status === 'PROCESSING') {
-              writeBrowserStorage(ACTIVE_TASK_STORAGE_KEY, selected.id);
-              void pollTask(selected.id);
-            }
-            resultRef.current?.scrollIntoView({ block: 'start' });
-          } catch (loadError) {
-            if (cancelled) return;
-            setError(getErrorMessage(loadError, '无法打开这条生图记录'));
+      const target = activeTaskId || (recovered ? null : requestedTask);
+      let selected = recovered;
+      let lookupError = '';
+      if (target && /^[a-zA-Z0-9_-]{1,128}$/.test(target)) {
+        try {
+          selected = normalizeTask(await imageApi.getTask(target));
+        } catch (reason) {
+          if (cancelled) return;
+          if (activeTaskId && reason instanceof ApiError && [400, 403, 404].includes(reason.status)) {
+            removeBrowserStorage(ACTIVE_TASK_STORAGE_KEY);
           }
+          lookupError = getErrorMessage(reason, '无法打开这条生图记录');
         }
+      }
+      if (cancelled) return;
+      activateProject(selected ? selected.projectId ?? '' : selectedId);
+      if (selected) {
+        setTask(selected);
+        if (selected.status === 'PENDING' || selected.status === 'PROCESSING') {
+          writeBrowserStorage(ACTIVE_TASK_STORAGE_KEY, selected.id);
+          void pollTask(selected.id);
+        } else if (activeTaskId === selected.id) {
+          removeBrowserStorage(ACTIVE_TASK_STORAGE_KEY);
+        }
+        if (activeTaskId || recovered) setNotice('已恢复此前提交的生图任务');
+        if (requestedTask === selected.id) requestAnimationFrame(() => resultRef.current?.scrollIntoView());
+      }
+      if (lookupError) setError(lookupError);
+      if (!selected && params.has('project') && saved !== 'unfiled' && !selectedId) {
+        setError('项目已删除或不可访问，当前工作区为未分组');
       }
       if (unconfirmed) setError('此前的生图请求结果尚未确认，请先查看历史；相同参数重试会继续使用原请求标识');
       setRecoveringRequests(false);
@@ -400,10 +476,11 @@ export default function ImagePage() {
 
     return () => {
       cancelled = true;
+      historyRequest.current += 1;
       pollRunRef.current += 1;
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
     };
-  }, [loadBalance, loadHistory, pollTask]);
+  }, [activateProject, loadBalance, pollTask]);
 
   function handleModelChange(modelName: string) {
     setSelectedModel(modelName);
@@ -507,6 +584,7 @@ export default function ImagePage() {
     let requestKey: string | undefined;
     try {
       const request = {
+        projectId: projectId || undefined,
         prompt: input,
         originalPrompt: originalPrompt || undefined,
         negativePrompt: negativePrompt.trim() || undefined,
@@ -519,6 +597,7 @@ export default function ImagePage() {
         await imageApi.generate(request, referenceImage || undefined, requestKey),
       );
       setTask(createdTask);
+      if (window.location.search) window.history.replaceState(null, '', '/image');
       resultRef.current?.scrollIntoView({ block: 'start' });
       writeBrowserStorage(ACTIVE_TASK_STORAGE_KEY, createdTask.id);
       forgetImageRequestKey(requestKey);
@@ -561,7 +640,40 @@ export default function ImagePage() {
     }
   }
 
-  const busy = submitting || optimizing || polling || recoveringRequests || importing !== null;
+  async function openArtwork(item: CanvasItem) {
+    if (busy) return;
+    setOpening(true);
+    try {
+      const found = normalizeTask(await imageApi.getTask(item.taskId));
+      if (found.projectId !== projectId) throw new Error('作品所属项目已变更，请刷新页面');
+      handleHistorySelect(found);
+      requestAnimationFrame(() => resultRef.current?.scrollIntoView({ block: 'start' }));
+    } catch (reason) {
+      setError(getErrorMessage(reason, '加载作品详情失败'));
+      focusPrompt();
+    } finally {
+      setOpening(false);
+    }
+  }
+
+  async function fileTask(source: ImageTask) {
+    if (busy || !fileTarget || source.projectId) return;
+    setProjectBusy(true);
+    try {
+      await imageApi.fileTask(source.id, fileTarget);
+      switchProject(fileTarget);
+      setTask({ ...source, projectId: fileTarget });
+      setNotice('这组作品已加入项目');
+      window.scrollTo(0, 0);
+    } catch (reason) {
+      setError(getErrorMessage(reason, '加入项目失败'));
+      focusPrompt();
+    } finally {
+      setProjectBusy(false);
+    }
+  }
+
+  const busy = submitting || optimizing || polling || recoveringRequests || importing !== null || projectBusy || opening;
   const hasModels = models.length > 0;
   const selectedModelInfo = models.find((model) => model.name === selectedModel);
   const estimate = selectedModelInfo?.type === 'IMAGE' && selectedModelInfo.pricing
@@ -575,6 +687,17 @@ export default function ImagePage() {
       <AppHeader title="AI 生图" active="image" />
 
       <div className="mx-auto grid max-w-6xl grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[minmax(0,1fr)_minmax(320px,0.95fr)]">
+        <section aria-label="项目工作区" className="min-w-0 rounded-2xl border border-gray-200 bg-white shadow-sm lg:col-span-2">
+          {projectsError ? (
+            <p role="alert" className="p-4 text-sm text-amber-800">{projectsError} · 项目暂不可用。 <button type="button" className="underline" onClick={() => window.location.reload()}>刷新页面</button></p>
+          ) : recoveringRequests ? <p className="ui-caption p-4">正在恢复工作区…</p> : (
+            <ProjectBar projects={projects} current={selectedProject} disabled={busy || layoutDirty}
+              onSelect={switchProject} onUpdate={setProjects} onMutating={setProjectBusy} onCompose={focusPrompt} />
+          )}
+          {selectedProject && <ProjectCanvas key={projectId} id={projectId} refresh={canvasRefresh} busy={busy}
+            mutating={projectBusy} onDirty={setLayoutDirty} onOpen={(item) => void openArtwork(item)}
+            onPreview={(item) => setLightboxImage({ src: item.src, alt: `${item.prompt} - 第 ${item.sequence + 1} 张`, filename: `lumina-${item.taskId}-${item.sequence + 1}.png` })} />}
+        </section>
         <section className="min-w-0 rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6"
           onPaste={(event) => {
             if (!event.clipboardData.files.length) return;
@@ -592,6 +715,7 @@ export default function ImagePage() {
           <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-xl font-semibold tracking-tight">{referenceImage ? '参考图创作' : '文字生图'}</h2>
+              {selectedProject && <p className="ui-caption mt-1 break-all text-blue-700">生成到：{selectedProject.name}</p>}
               <p className="ui-caption mt-1">{referenceImage ? '写下想保留和修改的部分。' : '描述画面，或添加一张参考图。'}</p>
             </div>
             <div className="shrink-0 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-right">
@@ -985,6 +1109,16 @@ export default function ImagePage() {
                 </div>
               )}
               <div className="space-y-3 pt-2">
+                {!task.projectId && projects.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select className="h-11 min-w-0 flex-1 truncate rounded-xl border bg-white px-2 text-sm" aria-label="作品归入项目"
+                      disabled={busy} value={fileTarget} onChange={(event) => setFileTarget(event.target.value)}>
+                      <option value="">选择项目</option>
+                      {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+                    </select>
+                    <button type="button" className="ui-button-secondary" disabled={busy || !fileTarget} onClick={() => void fileTask(task)}>整组加入项目</button>
+                  </div>
+                )}
                 <button type="button" disabled={busy} onClick={() => reusePrompt(task)} className="ui-button-secondary w-full">复用正反提示词</button>
                 <PromptField
                   label="正面提示词"
@@ -1021,9 +1155,9 @@ export default function ImagePage() {
               <p className="text-xs font-semibold uppercase tracking-[0.18em] text-gray-400">
                 Gallery
               </p>
-              <h2 className="mt-1 text-xl font-semibold">最近作品</h2>
+              <h2 className="mt-1 text-xl font-semibold">{projectId ? '项目记录' : '未分组作品'} <span className="text-sm font-normal text-gray-500">{historyTotal} 次生成</span></h2>
             </div>
-            <Link className="text-sm font-medium text-blue-600 hover:text-blue-700" href="/history">
+            <Link className="shrink-0 text-sm font-medium text-blue-600 hover:text-blue-700" href={`/history?project=${encodeURIComponent(projectId || 'unfiled')}#images`}>
               查看全部
             </Link>
           </div>
