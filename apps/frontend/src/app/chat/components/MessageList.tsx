@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react';
 import type { ChatMessage } from '@/lib/chat-types';
 import UiIcon from '@/components/UiIcon';
+import { formatPhoton } from '@/lib/model-pricing';
 import MarkdownContent from './MarkdownContent';
 
 interface MessageListProps {
@@ -77,7 +78,7 @@ function MessageBubble({ message }: { message: ChatMessage }) {
 
   // AI 消息：左对齐灰色
   return (
-    <div className="flex justify-start">
+    <div className="flex min-w-0 flex-col items-start">
       <div
         className={`min-w-0 max-w-[92%] rounded-2xl rounded-bl-md px-4 py-3 sm:max-w-[85%] ${
           isError
@@ -94,32 +95,42 @@ function MessageBubble({ message }: { message: ChatMessage }) {
         ) : (
           <MarkdownContent content={message.content} />
         )}
-        {!isPending && !isError && <TokenUsage message={message} />}
       </div>
+      {!isPending && !isError && <MessageReceipt message={message} />}
     </div>
   );
 }
 
-function TokenUsage({ message }: { message: ChatMessage }) {
-  const { inputTokens, outputTokens, tokens, usageEstimated } = message;
+function MessageReceipt({ message }: { message: ChatMessage }) {
+  const { inputTokens, outputTokens, tokens, usageEstimated, cost } = message;
   const split = inputTokens != null && outputTokens != null;
-  if (!split && tokens == null) return null;
+  const hasUsage = split || tokens != null;
+  const hasCost = cost != null && Number.isFinite(cost);
+  if (!hasUsage && !hasCost) return null;
   const label = (usageEstimated ? '估算：' : '') + (split
-    ? `输入 ${inputTokens} Token，输出 ${outputTokens} Token`
-    : `合计 ${tokens} Token`);
+    ? `输入 ${inputTokens} Token，输出 ${outputTokens} Token` : `合计 ${tokens} Token`);
   return (
-    <div className="mt-1.5 flex items-center gap-2 text-[11px] leading-4 tabular-nums text-slate-500" title={label}>
-      <span className="sr-only">{label}</span>
-      <span aria-hidden="true" className="flex flex-wrap items-center gap-x-2">
-        {usageEstimated && '≈'}
-        {split ? (
-          <>
-            <span className="inline-flex items-center"><UiIcon name="input" className="h-3.5 w-3.5" />{inputTokens.toLocaleString()}</span>
-            <span className="inline-flex items-center"><UiIcon name="output" className="h-3.5 w-3.5" />{outputTokens.toLocaleString()}</span>
-          </>
-        ) : tokens?.toLocaleString()}
-        <span>Token</span>
-      </span>
+    <div className="mt-1 flex max-w-full flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[11px] leading-5 tabular-nums text-slate-500">
+      {hasCost && (
+        <span className="inline-flex items-center gap-1 whitespace-nowrap">
+          实际费用
+          <span className="rounded-md bg-blue-50 px-1.5 font-medium text-blue-700">{formatPhoton(cost, 6)}</span>
+        </span>
+      )}
+      {hasUsage && (
+        <span className="inline-flex items-center gap-2 whitespace-nowrap" title={label}>
+          <span className="sr-only">{label}</span>
+          <span aria-hidden="true" className="inline-flex items-center gap-2">
+            {usageEstimated && '≈'}
+            {split ? (
+              <>
+                <span className="inline-flex items-center gap-0.5"><UiIcon name="input" className="h-3 w-3" />{inputTokens.toLocaleString()}</span>
+                <span className="inline-flex items-center gap-0.5"><UiIcon name="output" className="h-3 w-3" />{outputTokens.toLocaleString()}</span>
+              </>
+            ) : `${tokens?.toLocaleString()} Token`}
+          </span>
+        </span>
+      )}
     </div>
   );
 }
