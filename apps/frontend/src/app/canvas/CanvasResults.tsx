@@ -81,7 +81,11 @@ export default function CanvasResults({ studio: s, showLibrary, setLibrary, clos
         <button type="button" className="ml-auto h-9 w-9 rounded-lg text-lg text-slate-600 hover:bg-slate-100" aria-label="刷新结果" title="刷新结果" onClick={() => {
           if (showLibrary) setRetry((n) => n + 1);
           else { void s.loadHistory(); s.setCanvasRefresh((n) => n + 1); }
-        }}>↻</button>
+        }}>
+          <svg aria-hidden="true" className="mx-auto h-4 w-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M17 8a7 7 0 1 0-.7 5M17 3v5h-5" />
+          </svg>
+        </button>
       </div>
       <div ref={scroll} className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3">
         {showLibrary && <p className="ui-caption">全部项目与未分组记录 · 仅自己可见</p>}

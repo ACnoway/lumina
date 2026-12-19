@@ -5,7 +5,6 @@ import { useEffect, useRef, useState } from 'react';
 import ImageLightbox from '@/components/ImageLightbox';
 import UiIcon from '@/components/UiIcon';
 import { imageExamples } from '@/lib/image-examples';
-import { formatPhoton } from '@/lib/model-pricing';
 import { useImageStudio } from '../image/ImageStudio';
 import ProjectBar from '../image/ProjectBar';
 import ProjectCanvas from './ProjectCanvas';
@@ -113,7 +112,7 @@ export default function CanvasPage() {
         </Link>
         <button className={toggle} type="button" onClick={() => togglePanel('projects')} aria-expanded={showProjects} aria-controls="canvas-projects"><PanelIcon />画布</button>
         <h1 className="min-w-0 flex-1 truncate text-center text-sm font-semibold sm:text-base">{s.selectedProject?.name || '无限画布'}</h1>
-        <Link className="hidden shrink-0 text-xs font-medium text-slate-500 sm:block" target="_blank" href="/profile?tab=wallet">余额 {s.balance === null ? '—' : formatPhoton(s.balance, 6)}</Link>
+        <Link className="hidden shrink-0 text-xs font-medium text-slate-500 sm:block" target="_blank" href="/profile?tab=wallet">余额 {s.balance === null ? '—' : `${s.balance} 光子`}</Link>
         <button className={toggle} type="button" onClick={() => togglePanel('results')} aria-expanded={showResults} aria-controls="canvas-results"><PanelIcon right />结果<span className="hidden sm:inline">与作品库</span></button>
       </header>
       <div className="relative flex min-h-0 flex-1">

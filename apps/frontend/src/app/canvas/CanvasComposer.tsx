@@ -106,7 +106,7 @@ export default function CanvasComposer({ studio: s }: { studio: ImageStudioState
             <UiIcon name="image" className="h-4 w-4" />{s.referenceImage ? '更换' : '参考图'}
           </button>
           <span className="ml-auto text-xs text-slate-600" aria-live="polite">
-            {s.polling ? '生成中…' : s.submitting ? '提交中…' : s.optimizing ? '优化中…' : s.importing !== null ? '读取中…' : s.estimate && <>预计 <strong className="text-slate-900">{formatPhoton(s.estimate.total, 6)}</strong></>}
+            {s.polling ? '生成中…' : s.submitting ? '提交中…' : s.optimizing ? '优化中…' : s.importing !== null ? '读取中…' : s.estimate && <>预计 <strong className="text-slate-900">{s.estimate.total}</strong> 光子</>}
           </span>
           {s.lowBalance && <Link className="text-xs text-amber-700 underline" target="_blank" href="/profile?tab=wallet">余额不足，去充值</Link>}
         </div>
