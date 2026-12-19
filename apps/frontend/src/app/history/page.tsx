@@ -40,16 +40,37 @@ function normalizeImageTask(task: ImageTaskResponse | ImageTaskDto): ImageTask {
   };
 }
 
-function getPreviewImage(task: ImageTask): PreviewImage | null {
-  const image = task.images?.find((item) => Boolean(item.imageUrl));
-  const src = image?.imageUrl || task.imageUrl;
-  if (!src) return null;
+function HistoryArtwork({ task, onPreview }: { task: ImageTask; onPreview: (image: PreviewImage) => void }) {
+  const images = task.images.length ? task.images : [{ imageUrl: task.imageUrl, sequence: 0 }];
+  const previews = images.flatMap(({ imageUrl, sequence }) => imageUrl ? [{
+    src: imageUrl,
+    alt: `${task.prompt} - 第 ${sequence + 1} 张`,
+    filename: `lumina-${task.id}-${sequence + 1}.png`,
+  }] : []);
+  if (!previews.length) {
+    return (
+      <div className="flex aspect-[4/3] items-center justify-center bg-gray-50 text-center">
+        <span className={`rounded-full px-3 py-1.5 text-sm font-medium ${statusClassName(task.status)}`}>
+          {statusLabel(task.status)}
+        </span>
+      </div>
+    );
+  }
 
-  return {
-    src,
-    alt: task.prompt,
-    filename: `lumina-${task.id}-${(image?.sequence ?? 0) + 1}.png`,
-  };
+  return (
+    <div className={`grid gap-1 bg-gray-100 ${previews.length > 1 ? 'grid-cols-2' : ''}`}>
+      {previews.map((image) => (
+        <div key={image.filename} className="group relative aspect-[4/3] overflow-hidden">
+          <button type="button" className="block h-full w-full cursor-zoom-in focus-visible:ring-2 focus-visible:ring-inset"
+            onClick={() => onPreview(image)} aria-label={`查看${image.alt}`}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={image.src} alt={image.alt} loading="lazy" className="h-full w-full object-cover transition group-hover:scale-[1.02]" />
+          </button>
+          <div className="absolute right-2 top-2"><ImageDownloadButton image={image} /></div>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 async function copyText(value: string): Promise<void> {
@@ -435,47 +456,11 @@ export default function HistoryPage() {
                     key={task.id}
                     className="overflow-hidden rounded-xl border border-gray-200 bg-white"
                   >
-                    {task.status === "SUCCESS" &&
-                    (task.images?.[0]?.imageUrl || task.imageUrl) ? (
-                      <div className="group relative aspect-[4/3] bg-gray-100">
-                        <button
-                          type="button"
-                          className="block h-full w-full cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset"
-                          onClick={() =>
-                            setLightboxImage(getPreviewImage(task))
-                          }
-                          aria-label="查看图片大图"
-                        >
-                          {/* imageUrl is a signed S3 URL returned by the authenticated history API. */}
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={
-                              task.images?.[0]?.imageUrl ||
-                              task.imageUrl ||
-                              undefined
-                            }
-                            alt={task.prompt}
-                            className="h-full w-full object-cover transition duration-200 group-hover:scale-[1.01]"
-                          />
-                        </button>
-                        {getPreviewImage(task) && (
-                          <div className="absolute right-2 top-2">
-                            <ImageDownloadButton
-                              image={getPreviewImage(task)!}
-                            />
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="flex aspect-[4/3] items-center justify-center bg-gray-50 text-center">
-                        <span
-                          className={`rounded-full px-3 py-1.5 text-sm font-medium ${statusClassName(task.status)}`}
-                        >
-                          {statusLabel(task.status)}
-                        </span>
-                      </div>
-                    )}
+                    <HistoryArtwork task={task} onPreview={setLightboxImage} />
                     <div className="p-4">
+                      <Link href={`/image?task=${encodeURIComponent(task.id)}`} className="ui-button-secondary mb-3 w-full">
+                        在生图工作台打开 →
+                      </Link>
                       <div className="flex items-center justify-between gap-3">
                         <span
                           className={`rounded-full px-2.5 py-1 text-xs font-medium ${statusClassName(task.status)}`}

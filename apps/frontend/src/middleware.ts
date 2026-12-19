@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { findImageExample } from './lib/image-examples';
 
 /**
  * 认证保护中间件
@@ -28,7 +29,8 @@ export function middleware(request: NextRequest) {
   // 最终方案: 前端登录时将 token 也写入 cookie
   if (!token) {
     const loginUrl = new URL('/login', request.url);
-    loginUrl.searchParams.set('from', pathname);
+    const example = pathname === '/image' && findImageExample(request.nextUrl.searchParams.get('example'));
+    loginUrl.searchParams.set('from', example ? `/image?example=${example.id}` : pathname);
     return NextResponse.redirect(loginUrl);
   }
 

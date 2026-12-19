@@ -111,4 +111,17 @@ assert.equal(state.saved, 'original');
 state.selectHistory({ id: 'pending', status: 'PROCESSING' });
 assert.equal(state.saved, 'pending');
 assert.equal(state.polled, 'pending');
+
+const { findImageExample, imageExamples } = loadModule('./image-examples.ts');
+assert.equal(findImageExample('custom'), undefined);
+assert.equal(findImageExample(null), undefined);
+for (const example of imageExamples) {
+  assert.equal(findImageExample(example.id), example);
+  assert.ok(example.prompt.length && example.prompt.length <= 4000);
+  assert.ok(fs.existsSync(new URL(`../../public/examples/${example.id}.svg`, import.meta.url)));
+}
+const { estimateImageCost } = loadModule('./model-pricing.ts', { require: () => ({ PHOTON_SYMBOL: '✦' }) });
+assert.equal(estimateImageCost({ perImage: 0 }, 4).total, 0.04);
+assert.equal(estimateImageCost({ perImage: 0.1 }, 3).total, 0.3);
+assert.equal(estimateImageCost({ perImage: 1.234567 }, 2).total, 2.469134);
 console.log('Frontend reliability checks passed');

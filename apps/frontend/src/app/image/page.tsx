@@ -7,7 +7,8 @@ import { ApiError } from '@/lib/api-client';
 import { readBrowserStorage, removeBrowserStorage, writeBrowserStorage } from '@/lib/browser-storage';
 import { imageApi, type ImageTaskResponse } from '@/lib/image-api';
 import { forgetImageRequestKey, imageRequestKey, imageRequestPersistenceAvailable, pendingImageRequestKeys } from '@/lib/image-request-key';
-import { formatImageModelPricing, formatPhoton } from '@/lib/model-pricing';
+import { estimateImageCost, formatPhoton } from '@/lib/model-pricing';
+import { findImageExample, imageExamples } from '@/lib/image-examples';
 import { walletApi } from '@/lib/wallet-api';
 import AppHeader from '@/components/AppHeader';
 import UiIcon from '@/components/UiIcon';
@@ -177,6 +178,9 @@ export default function ImagePage() {
   const [referenceImage, setReferenceImage] = useState<File | null>(null);
   const [referencePreviewUrl, setReferencePreviewUrl] = useState('');
   const [referenceError, setReferenceError] = useState('');
+  const [importing, setImporting] = useState<number | null>(null);
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+  const resultRef = useRef<HTMLElement>(null);
   const referenceInputRef = useRef<HTMLInputElement>(null);
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>('1:1');
   const [imageCount, setImageCount] = useState(1);
@@ -311,6 +315,13 @@ export default function ImagePage() {
     void loadBalance();
     void loadHistory();
 
+    const params = new URLSearchParams(window.location.search);
+    const example = findImageExample(params.get('example'));
+    if (example) {
+      setPrompt(example.prompt);
+      setAspectRatio(example.ratio);
+    }
+
     const activeTaskId = readBrowserStorage(ACTIVE_TASK_STORAGE_KEY);
     if (activeTaskId) {
       void pollTask(activeTaskId);
@@ -362,6 +373,26 @@ export default function ImagePage() {
         }
         setNotice('已恢复此前提交的生图任务，请在历史记录中查看');
       }
+      const requestedTask = params.get('task');
+      if (requestedTask && /^[a-zA-Z0-9_-]{1,128}$/.test(requestedTask)) {
+        if (activeTaskId || recovered) {
+          setNotice('已优先恢复先前的任务，完成后可从历史记录打开其他作品。');
+        } else {
+          try {
+            const selected = normalizeTask(await imageApi.getTask(requestedTask));
+            if (cancelled) return;
+            setTask(selected);
+            if (selected.status === 'PENDING' || selected.status === 'PROCESSING') {
+              writeBrowserStorage(ACTIVE_TASK_STORAGE_KEY, selected.id);
+              void pollTask(selected.id);
+            }
+            resultRef.current?.scrollIntoView({ block: 'start' });
+          } catch (loadError) {
+            if (cancelled) return;
+            setError(getErrorMessage(loadError, '无法打开这条生图记录'));
+          }
+        }
+      }
       if (unconfirmed) setError('此前的生图请求结果尚未确认，请先查看历史；相同参数重试会继续使用原请求标识');
       setRecoveringRequests(false);
     }
@@ -386,6 +417,10 @@ export default function ImagePage() {
 
   function handleReferenceImage(file?: File) {
     if (!file) return;
+    if (!selectedModelInfo?.supportsReferenceImage) {
+      setReferenceError('请先选择支持参考图的模型');
+      return;
+    }
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
       setReferenceError('未添加此图片：仅支持 JPEG、PNG 和 WebP');
       return;
@@ -396,11 +431,55 @@ export default function ImagePage() {
     }
     setReferenceError('');
     setReferenceImage(file);
+    return true;
+  }
+
+  function addTransferredImage(files: FileList) {
+    if (busy) return;
+    if (files.length !== 1) {
+      setReferenceError('请每次只添加一张参考图');
+      return;
+    }
+    handleReferenceImage(files[0]);
+  }
+
+  function focusPrompt() {
+    requestAnimationFrame(() => {
+      promptRef.current?.focus({ preventScroll: true });
+      promptRef.current?.scrollIntoView({ block: 'center' });
+    });
+  }
+
+  function reusePrompt(source: ImageTask) {
+    setPrompt(source.prompt);
+    setOriginalPrompt(source.originalPrompt || '');
+    setNegativePrompt(source.negativePrompt || '');
+    setNotice('已填入正反提示词，模型、比例、张数和参考图保持不变。');
+    focusPrompt();
+  }
+
+  async function handleResultReference(source: ImageTask, image: TaskImage) {
+    if (busy || !selectedModelInfo?.supportsReferenceImage) return;
+    setImporting(image.sequence);
+    setNotice('');
+    setReferenceError('');
+    try {
+      const file = await imageApi.getResultReference(source.id, image.sequence);
+      if (handleReferenceImage(file)) {
+        setNotice(`已将第 ${image.sequence + 1} 张作品设为参考图，请修改提示词后再生成。`);
+        focusPrompt();
+      }
+    } catch (loadError) {
+      setReferenceError(getErrorMessage(loadError, '读取作品失败，请稍后重试'));
+      referenceInputRef.current?.parentElement?.scrollIntoView({ block: 'center' });
+    } finally {
+      setImporting(null);
+    }
   }
 
   async function handleOptimize() {
     const input = prompt.trim();
-    if (!input || optimizing || submitting || polling) return;
+    if (!input || busy) return;
 
     setOptimizing(true);
     setError('');
@@ -420,7 +499,7 @@ export default function ImagePage() {
 
   async function handleGenerate() {
     const input = prompt.trim();
-    if (!input || !selectedModel || submitting || polling || recoveringRequests) return;
+    if (!input || !selectedModelInfo || busy) return;
 
     setSubmitting(true);
     setError('');
@@ -440,6 +519,7 @@ export default function ImagePage() {
         await imageApi.generate(request, referenceImage || undefined, requestKey),
       );
       setTask(createdTask);
+      resultRef.current?.scrollIntoView({ block: 'start' });
       writeBrowserStorage(ACTIVE_TASK_STORAGE_KEY, createdTask.id);
       forgetImageRequestKey(requestKey);
       void loadBalance();
@@ -481,35 +561,50 @@ export default function ImagePage() {
     }
   }
 
-  const busy = submitting || optimizing || polling || recoveringRequests;
+  const busy = submitting || optimizing || polling || recoveringRequests || importing !== null;
   const hasModels = models.length > 0;
   const selectedModelInfo = models.find((model) => model.name === selectedModel);
-  const selectedImagePricing =
-    selectedModelInfo?.type === 'IMAGE' ? selectedModelInfo.pricing : null;
+  const estimate = selectedModelInfo?.type === 'IMAGE' && selectedModelInfo.pricing
+    ? estimateImageCost(selectedModelInfo.pricing, imageCount) : null;
+  const lowBalance = estimate && balance !== null && balance < estimate.total;
+  const taskImages = task ? getTaskImages(task) : [];
 
   return (
     <>
       <main className="min-h-screen bg-[#f7f7f5] text-gray-900">
       <AppHeader title="AI 生图" active="image" />
 
-      <div className="mx-auto grid max-w-6xl gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[minmax(0,1fr)_minmax(320px,0.8fr)]">
-        <section className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm sm:p-6">
-          <div className="mb-6 flex items-start justify-between gap-4">
+      <div className="mx-auto grid max-w-6xl grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[minmax(0,1fr)_minmax(320px,0.95fr)]">
+        <section className="min-w-0 rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6"
+          onPaste={(event) => {
+            if (!event.clipboardData.files.length) return;
+            event.preventDefault();
+            addTransferredImage(event.clipboardData.files);
+          }}
+          onDragOver={(event) => {
+            if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+          }}
+          onDrop={(event) => {
+            if (!event.dataTransfer.types.includes('Files')) return;
+            event.preventDefault();
+            addTransferredImage(event.dataTransfer.files);
+          }}>
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="text-sm text-gray-500">描述你的灵感，让画面从这里开始。</p>
-              <h2 className="mt-1 text-2xl font-semibold tracking-tight">创作一张新图片</h2>
+              <h2 className="text-xl font-semibold tracking-tight">{referenceImage ? '参考图创作' : '文字生图'}</h2>
+              <p className="ui-caption mt-1">{referenceImage ? '写下想保留和修改的部分。' : '描述画面，或添加一张参考图。'}</p>
             </div>
             <div className="shrink-0 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-right">
               <p className="text-xs text-gray-400">当前余额</p>
               <p
                 className={`mt-1 text-sm font-semibold ${
-                  balance !== null && balance < 1 ? 'text-red-500' : 'text-gray-700'
+                  lowBalance ? 'text-amber-700' : 'text-gray-700'
                 }`}
               >
                 {balanceLoaded
                   ? balance === null
                     ? '暂不可用'
-                    : formatPhoton(balance, 2)
+                    : formatPhoton(balance, 6)
                   : '加载中…'}
               </p>
             </div>
@@ -541,18 +636,25 @@ export default function ImagePage() {
                 <span className="text-xs text-gray-400">{prompt.length}/4000</span>
               </div>
               <textarea
+                ref={promptRef}
                 id="image-prompt"
                 value={prompt}
                 onChange={(event) => setPrompt(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.nativeEvent.isComposing || event.repeat) return;
+                  event.preventDefault();
+                  void handleGenerate();
+                }}
+                aria-keyshortcuts="Control+Enter Meta+Enter"
                 maxLength={4000}
-                rows={7}
+                rows={5}
                 placeholder="例如：雨后的上海街头，一家温暖的小书店，电影感灯光，细腻写实"
                 className="w-full resize-y rounded-xl border border-gray-300 px-4 py-3 text-sm leading-relaxed outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-gray-50"
                 disabled={busy}
               />
               <div className="mt-2 flex items-center justify-between gap-3">
                 <p className="text-xs text-gray-400">
-                  可以先用中文描述，再让优化器扩展成英文提示词。
+                  优化为英文提示词，按实际 token 另计费。
                 </p>
                 <button
                   type="button"
@@ -587,7 +689,7 @@ export default function ImagePage() {
               <p id="reference-image-label" className="mb-2 text-sm font-medium text-gray-700">
                 参考图 <span className="font-normal text-gray-500">（可选）</span>
               </p>
-              <div className="ui-upload-card" role="group" aria-labelledby="reference-image-label">
+              <div className="ui-upload-card focus-within:border-blue-400" role="group" aria-labelledby="reference-image-label">
               <input
                 ref={referenceInputRef}
                 id="reference-image"
@@ -605,7 +707,7 @@ export default function ImagePage() {
                 <div className="flex items-center gap-3">
                   <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-gray-200 bg-white text-blue-600"><UiIcon name="image" /></span>
                   <div>
-                    <p className="text-sm font-medium text-gray-700">{referenceImage ? '已选 1/1 张参考图' : '添加一张参考图'}</p>
+                    <p className="text-sm font-medium text-gray-700">{referenceImage ? '已选 1/1 张参考图' : '拖入图片或在输入框粘贴'}</p>
                     <p className="ui-caption">JPEG、PNG、WebP · 每张 ≤ 5 MiB</p>
                   </div>
                 </div>
@@ -639,8 +741,8 @@ export default function ImagePage() {
               </div>
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-3">
-              <div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,0.8fr)]">
+              <div className="col-span-2 min-w-0 sm:col-span-1">
                 <label
                   className="mb-2 block text-sm font-medium text-gray-700"
                   htmlFor="image-model"
@@ -652,7 +754,7 @@ export default function ImagePage() {
                   value={selectedModel}
                   onChange={(event) => handleModelChange(event.target.value)}
                   disabled={busy || loadingModels || !hasModels}
-                  aria-describedby={selectedImagePricing ? 'image-model-pricing' : undefined}
+                  aria-describedby={estimate ? 'image-model-pricing' : undefined}
                   className="w-full rounded-xl border border-gray-300 bg-white px-3 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-gray-50"
                 >
                   {loadingModels ? (
@@ -667,11 +769,6 @@ export default function ImagePage() {
                     <option value="">暂无可用模型</option>
                   )}
                 </select>
-                {selectedImagePricing && (
-                  <p id="image-model-pricing" className="mt-1.5 text-xs leading-4 text-gray-400">
-                    {formatImageModelPricing(selectedImagePricing, imageCount)}
-                  </p>
-                )}
               </div>
 
               <div>
@@ -725,22 +822,32 @@ export default function ImagePage() {
               </p>
             )}
 
-            <button
-              type="button"
-              onClick={() => void handleGenerate()}
-              disabled={!prompt.trim() || !selectedModel || busy || !hasModels}
-              className="ui-button-primary w-full"
-            >
-              {submitting ? '提交任务中...' : polling ? '图片生成中...' : '生成图片'}
-            </button>
+            <div className="space-y-2 border-t border-gray-100 pt-4">
+              {estimate && (
+                <div id="image-model-pricing" aria-live="polite" className="ui-caption flex flex-wrap items-center justify-between gap-x-3">
+                  <span>{formatPhoton(estimate.unit, 6)} / 张 × {imageCount} 张</span>
+                  <span className="text-sm font-semibold text-gray-900">预计 {formatPhoton(estimate.total, 6)}</span>
+                  {lowBalance && <p className="w-full text-amber-700">当前余额可能不足，按实际成功张数计费。 <Link className="underline" href="/profile?tab=wallet" target="_blank">去充值 ↗</Link></p>}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleGenerate()}
+                disabled={!prompt.trim() || busy || !selectedModelInfo}
+                className="ui-button-primary w-full"
+              >
+                {polling ? '图片生成中…' : submitting ? '提交任务中…' : '生成图片'}
+                <kbd className="hidden rounded border border-blue-300/60 px-1.5 text-xs sm:inline" aria-hidden="true">Ctrl / ⌘ + Enter</kbd>
+              </button>
+            </div>
           </div>
         </section>
 
-        <section className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm sm:p-6">
+        <section ref={resultRef} className="min-w-0 scroll-mt-4 rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6">
           <div className="mb-4 flex items-start justify-between gap-4">
             <div>
               <p className="text-xs font-semibold uppercase tracking-[0.18em] text-gray-400">
-                Latest result
+                Studio
               </p>
               <h2 className="mt-1 text-xl font-semibold">生成结果</h2>
             </div>
@@ -759,15 +866,15 @@ export default function ImagePage() {
             )}
           </div>
 
-          {task && getTaskImages(task).length > 0 ? (
+          {task && taskImages.length > 0 ? (
             <div className="space-y-3">
               {task.status !== 'SUCCESS' && (
                 <p className="rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-700">
                   {task.status === 'FAILED' ? '本次生成未完成' : '部分图片正在重试，请稍候…'}
                 </p>
               )}
-              <div className="grid gap-3 sm:grid-cols-2">
-              {getTaskImages(task).map((image) => (
+              <div className={`grid gap-3 ${taskImages.length > 1 ? 'sm:grid-cols-2' : ''}`}>
+              {taskImages.map((image) => (
                 <div key={image.id} className="group relative overflow-hidden rounded-xl bg-gray-100">
                   {image.imageUrl ? (
                     <>
@@ -785,7 +892,7 @@ export default function ImagePage() {
                         <img
                           src={image.imageUrl}
                           alt={`${task.prompt} - ${image.sequence + 1}`}
-                          className="h-auto w-full object-contain transition duration-200 group-hover:scale-[1.01]"
+                          className="max-h-[54vh] w-full object-contain transition duration-200 group-hover:scale-[1.01]"
                         />
                       </button>
                       <div className="absolute right-2 top-2">
@@ -793,6 +900,14 @@ export default function ImagePage() {
                           image={toPreviewImage(task, image)!}
                         />
                       </div>
+                      {image.status === 'SUCCESS' && (
+                        <button type="button" disabled={busy || !selectedModelInfo?.supportsReferenceImage}
+                          onClick={() => void handleResultReference(task, image)}
+                          aria-label={`将第 ${image.sequence + 1} 张用作参考图`}
+                          className="flex min-h-11 w-full items-center justify-center gap-2 bg-blue-50 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:text-gray-500">
+                          <UiIcon name="image" className="h-4 w-4" />{importing === image.sequence ? '读取中…' : '用作参考图'}
+                        </button>
+                      )}
                     </>
                   ) : (
                     <div
@@ -813,6 +928,9 @@ export default function ImagePage() {
                 </div>
               ))}
               </div>
+              {!selectedModelInfo?.supportsReferenceImage && taskImages.some((image) => image.imageUrl) && (
+                <p className="ui-caption">选择支持参考图的模型后，可以用作品继续改图。</p>
+              )}
             </div>
           ) : task && (task.status === 'PENDING' || task.status === 'PROCESSING') ? (
             <div className="flex min-h-[280px] flex-col items-center justify-center rounded-xl bg-gray-50 px-6 text-center">
@@ -830,10 +948,27 @@ export default function ImagePage() {
               </p>
             </div>
           ) : (
-            <div className="flex min-h-[280px] flex-col items-center justify-center rounded-xl border border-dashed border-gray-300 px-6 text-center">
-              <div className="mb-4 text-4xl">✦</div>
-              <p className="font-medium text-gray-600">你的下一张图片会出现在这里</p>
-              <p className="mt-2 text-sm text-gray-400">提交提示词后，任务状态和结果会实时更新。</p>
+            <div className="space-y-3">
+              <p className="ui-caption">结果会显示在这里。先选一条示例填入提示词和比例，或从下方作品库继续创作。</p>
+              {imageExamples.map((example) => (
+                <button key={example.id} type="button" disabled={busy}
+                  onClick={() => {
+                    setPrompt(example.prompt);
+                    setOriginalPrompt('');
+                    setAspectRatio(example.ratio);
+                    focusPrompt();
+                  }}
+                  className="group flex w-full items-center gap-3 overflow-hidden rounded-xl border border-gray-200 p-2 text-left hover:border-blue-300 hover:bg-blue-50 disabled:opacity-50">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={`/examples/${example.id}.svg`} alt="" className="aspect-square w-1/3 max-w-32 rounded-lg object-cover" />
+                  <span className="min-w-0">
+                    <span className="text-sm font-semibold">{example.title}</span>
+                    <span className="ml-2 text-xs text-gray-500">{example.ratio}</span>
+                    <span className="ui-caption mt-1 line-clamp-2">{example.prompt}</span>
+                    <span className="mt-2 block text-xs font-medium text-blue-700">填入示例 →</span>
+                  </span>
+                </button>
+              ))}
             </div>
           )}
 
@@ -841,7 +976,7 @@ export default function ImagePage() {
             <div className="mt-4 space-y-2 text-xs text-gray-500">
               <div className="flex justify-between gap-4">
                 <span>模型</span>
-                <span className="font-medium text-gray-700">{task.modelDisplayName}</span>
+                <span className="min-w-0 break-all font-medium text-gray-700">{task.modelDisplayName}</span>
               </div>
               {task.cost !== null && (
                 <div className="flex justify-between gap-4">
@@ -850,6 +985,7 @@ export default function ImagePage() {
                 </div>
               )}
               <div className="space-y-3 pt-2">
+                <button type="button" disabled={busy} onClick={() => reusePrompt(task)} className="ui-button-secondary w-full">复用正反提示词</button>
                 <PromptField
                   label="正面提示词"
                   value={task.prompt}
@@ -879,13 +1015,13 @@ export default function ImagePage() {
           )}
         </section>
 
-        <section className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm sm:col-span-2 sm:p-6">
+        <section className="min-w-0 rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6 lg:col-span-2">
           <div className="mb-4 flex items-center justify-between">
             <div>
               <p className="text-xs font-semibold uppercase tracking-[0.18em] text-gray-400">
-                History
+                Gallery
               </p>
-              <h2 className="mt-1 text-xl font-semibold">最近生成</h2>
+              <h2 className="mt-1 text-xl font-semibold">最近作品</h2>
             </div>
             <Link className="text-sm font-medium text-blue-600 hover:text-blue-700" href="/history">
               查看全部
@@ -908,8 +1044,13 @@ export default function ImagePage() {
                 <button
                   type="button"
                   key={historyTask.id}
-                  onClick={() => handleHistorySelect(historyTask)}
-                  className="group overflow-hidden rounded-xl border border-gray-200 text-left transition hover:border-blue-300 hover:shadow-sm"
+                  disabled={busy}
+                  onClick={() => {
+                    handleHistorySelect(historyTask);
+                    resultRef.current?.scrollIntoView({ block: 'start' });
+                  }}
+                  aria-pressed={task?.id === historyTask.id}
+                  className="group overflow-hidden rounded-xl border border-gray-200 text-left transition hover:border-blue-300 hover:shadow-sm disabled:opacity-60 aria-pressed:border-blue-500 aria-pressed:ring-2 aria-pressed:ring-blue-100"
                 >
                   {historyTask.images?.[0]?.imageUrl || historyTask.imageUrl ? (
                     <>

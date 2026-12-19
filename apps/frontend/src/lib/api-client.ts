@@ -40,7 +40,7 @@ function buildHeaders(custom?: Record<string, string>): Record<string, string> {
   return headers;
 }
 
-async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+async function requestResponse(path: string, options: RequestOptions = {}): Promise<Response> {
   const { method = 'GET', body, headers = {} } = options;
   const isFormData = body instanceof FormData;
   const requestHeaders = buildHeaders(headers);
@@ -67,10 +67,17 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     throw new ApiError(message || `请求失败: ${res.status}`, res.status);
   }
 
+  return res;
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const res = await requestResponse(path, options);
   return res.json() as Promise<T>;
 }
 
 export const apiClient = {
+  getBlob: async (path: string) => (await requestResponse(path)).blob(),
+
   get: <T>(path: string, headers?: Record<string, string>) =>
     request<T>(path, { method: 'GET', headers }),
 

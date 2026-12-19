@@ -1,12 +1,13 @@
 import Link from 'next/link';
 import AppHeader from '@/components/AppHeader';
+import ExampleShowcase from '@/components/ExampleShowcase';
 
 const entryCards = [
   {
     href: '/image',
     eyebrow: '01 / IMAGE',
     title: 'AI 生图',
-    description: '把灵感变成画面。描述一个场景，选择模型与比例，生成属于你的图片。',
+    description: '用文字生成 1–4 张图片，或选一张已有作品作为参考，继续调整构图和风格。',
     action: '开始创作',
     symbol: '✦',
     accent: 'from-blue-50 via-white to-indigo-50',
@@ -45,19 +46,19 @@ export default function Home() {
       />
 
       <div className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-6 sm:py-10">
-        <section className="relative overflow-hidden rounded-3xl border border-gray-200 bg-white px-6 py-10 shadow-sm sm:px-10 sm:py-14">
+        <section className="relative grid items-center gap-8 overflow-hidden rounded-3xl border border-gray-200 bg-white p-4 shadow-sm sm:p-8 lg:grid-cols-[1fr_0.95fr] lg:gap-12 lg:p-10">
           <div className="pointer-events-none absolute -right-20 -top-28 h-72 w-72 rounded-full bg-blue-100/70 blur-3xl" />
           <div className="pointer-events-none absolute -bottom-32 right-24 h-56 w-56 rounded-full bg-indigo-100/50 blur-3xl" />
-          <div className="relative max-w-2xl">
+          <div className="relative max-w-2xl py-3">
             <p className="mb-4 inline-flex rounded-full border border-blue-100 bg-blue-50 px-3 py-1 text-xs font-semibold uppercase tracking-[0.18em] text-blue-700">
               Make room for ideas
             </p>
             <h2 className="max-w-2xl text-4xl font-semibold leading-tight tracking-[-0.04em] text-gray-950 sm:text-5xl">
-              让想法有一个
-              <span className="text-blue-600"> 更清晰的出口。</span>
+              从一句话开始，<br />
+              <span className="text-blue-600">画出你的想法。</span>
             </h2>
             <p className="mt-5 max-w-xl text-base leading-7 text-gray-500 sm:text-lg">
-              Lumina 把 AI 聊天和 AI 生图放在同一个简单、安静的创作空间里。选一个入口，现在就开始。
+              选一幅插画，改改它的提示词，试试不同的画面。还没想好画什么？先和 AI 聊聊。
             </p>
             <div className="mt-8 flex flex-wrap gap-3">
               <Link
@@ -74,6 +75,7 @@ export default function Home() {
               </Link>
             </div>
           </div>
+          <ExampleShowcase />
         </section>
 
         <section>
@@ -82,7 +84,7 @@ export default function Home() {
               <p className="text-xs font-semibold uppercase tracking-[0.18em] text-gray-400">Choose your flow</p>
               <h2 className="mt-1 text-2xl font-semibold tracking-tight">从这里开始</h2>
             </div>
-            <span className="hidden text-sm text-gray-400 sm:block">两个入口，一个创作空间</span>
+            <Link href="/history" className="text-sm font-medium text-blue-700 hover:underline">历史记录 →</Link>
           </div>
 
           <div className="grid gap-5 md:grid-cols-3">

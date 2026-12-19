@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 440">
+  <defs>
+    <g id="fruit"><path fill="#f69916" d="M-45 0Q-27-45 17-30L45 0Q9 56-45 0"/><ellipse rx="39" ry="30" fill="#ffce27"/><path fill="#fff397" d="M-31-6q12-24 40-18Q-15-18-31-6"/></g>
+    <path id="leaf" d="M0 0Q-15-60 91-48Q66 16 0 0"/>
+    <clipPath id="jar"><path d="M248 197h105l-10 48q92 70 10 139H251q-86-73 8-139z"/></clipPath>
+  </defs>
+  <path fill="#ffe4bc" d="M0 0H640V440H0z"/>
+  <path fill="#efb498" d="M0 0h146L0 235zm640 0H538L308 335h332zM472 0h36L267 350h-36z"/>
+  <path fill="#ef8464" d="M0 302h640v138H0z"/>
+  <path fill="#ffa77d" d="M0 302h272l178 138H0z"/>
+  <ellipse fill="#765076" cx="390" cy="374" rx="159" ry="25"/>
+  <path stroke="#23584a" stroke-width="7" fill="none" d="M300 211Q318 98 476 95M302 210Q289 105 168 91m155 57 34-111m52 77 29 49m-196-46-39 48"/>
+  <g fill="#166457"><use href="#leaf" transform="translate(284 165) rotate(-112)"/><use href="#leaf" transform="translate(379 119) rotate(-30)"/><use href="#leaf" transform="translate(216 98) rotate(169)"/><use href="#leaf" x="457" y="98"/><use href="#leaf" transform="translate(349 90) rotate(-101)"/></g>
+  <g fill="#519047"><use href="#leaf" transform="translate(270 148) rotate(184)"/><use href="#leaf" transform="translate(209 103) rotate(-91)"/><use href="#leaf" transform="translate(446 104) rotate(52)"/><use href="#leaf" transform="translate(321 158) rotate(31)"/></g>
+  <use href="#fruit" transform="translate(193 173) rotate(-49)"/><use href="#fruit" transform="translate(436 171) rotate(49)"/><use href="#fruit" transform="translate(373 75) rotate(-27) scale(.8)"/>
+  <path stroke="#194b9d" stroke-width="16" d="M337 224q100-27 76 45-15 41-53 41" fill="none"/>
+  <g clip-path="url(#jar)">
+    <path fill="#fff8db" d="M200 181h197v212H200z"/>
+    <path stroke="#1952b3" stroke-width="24" fill="none" d="M196 212h200m-200 47h200m-200 48h200m-200 48h200"/>
+    <path fill="#1b3086" opacity=".27" d="M315 187q72 147-42 201h140V187z"/>
+  </g>
+  <use href="#fruit" transform="translate(169 357) rotate(-7) scale(1.2)"/>
+  <g transform="translate(451 341) rotate(23)"><circle r="47" fill="#fff9da" stroke="#f9b013" stroke-width="5"/><circle r="36" fill="#ffcf38"/><path stroke="#fff8d2" stroke-width="4" d="M0-40v80M-40 0h80M-28-28l56 56m0-56-56 56"/></g>
+</svg>

@@ -35,16 +35,8 @@ export function formatChatModelPricing(pricing: ChatModelPricing): string {
   return `输入 ${formatPhoton(pricing.input)} / 百万 token · 输出 ${formatPhoton(pricing.output)} / 百万 token`;
 }
 
-export function formatImageModelPricing(
-  pricing: ImageModelPricing,
-  imageCount = 1,
-): string {
-  const unitPrice = formatModelPrice(pricing.perImage);
-  const totalPrice = formatModelPrice(pricing.perImage * imageCount);
-
-  if (imageCount > 1) {
-    return `生成价格：每张 ${PHOTON_SYMBOL}${unitPrice} · 本次预计 ${PHOTON_SYMBOL}${totalPrice}`;
-  }
-
-  return `生成价格：每张 ${PHOTON_SYMBOL}${unitPrice}`;
+export function estimateImageCost(pricing: ImageModelPricing, count: number) {
+  // Mirrors ImageService.normalizeImagePrice, including old zero-price models.
+  const unit = Number.isFinite(pricing.perImage) ? Math.max(0.01, pricing.perImage) : 0.01;
+  return { unit, total: Number((unit * count).toFixed(6)) };
 }

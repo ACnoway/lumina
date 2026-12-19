@@ -37,7 +37,12 @@ export const imageApi = {
   },
 
   getTask(taskId: string): Promise<ImageTaskResponse> {
-    return apiClient.get(`/image/tasks/${taskId}`);
+    return apiClient.get(`/image/tasks/${encodeURIComponent(taskId)}`);
+  },
+
+  async getResultReference(taskId: string, sequence: number): Promise<File> {
+    const blob = await apiClient.getBlob(`/image/tasks/${encodeURIComponent(taskId)}/images/${sequence}/reference`);
+    return new File([blob], `lumina-${taskId}-${sequence + 1}.${blob.type.split('/')[1]}`, { type: blob.type });
   },
 
   getHistory(page = 1, limit = 12): Promise<ImageHistoryResponse> {
