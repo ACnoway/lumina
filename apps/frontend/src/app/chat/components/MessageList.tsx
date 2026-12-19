@@ -39,8 +39,8 @@ export default function MessageList({ messages, loading }: MessageListProps) {
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#fdfdfc] px-4 py-6 sm:px-6">
-      <div className="mx-auto max-w-3xl space-y-4">
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#fdfdfc] px-3 py-3 sm:px-5">
+      <div className="mx-auto max-w-3xl space-y-3">
         {messages.map((msg) => (
           <MessageBubble key={msg.id} message={msg} />
         ))}

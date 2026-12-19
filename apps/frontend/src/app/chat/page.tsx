@@ -4,7 +4,6 @@ import { Suspense, useState, useEffect, useRef, useCallback } from "react";
 import { useSearchParams } from "next/navigation";
 import { chatApi } from "@/lib/chat-api";
 import type { ChatSession, ChatMessage, ChatModel, ChatContextUsage } from "@/lib/chat-types";
-import { getStoredUser } from "@/lib/auth";
 import { readBrowserStorage, writeBrowserStorage } from "@/lib/browser-storage";
 import AppHeader from "@/components/AppHeader";
 import Sidebar from "./components/Sidebar";
@@ -418,13 +417,11 @@ function ChatPageContent() {
     [currentSessionId, selectedModel, sending],
   );
 
-  const user = getStoredUser();
-
   return (
-    <main className="min-h-screen bg-[#f7f7f5] text-gray-900">
+    <main className="grid h-dvh min-h-[480px] grid-cols-1 grid-rows-[auto_minmax(0,1fr)] bg-[#f7f7f5] text-gray-900">
       <AppHeader title="AI 聊天" active="chat" />
 
-      <div className="mx-auto grid max-w-6xl items-stretch gap-4 px-3 py-4 sm:gap-6 sm:px-6 sm:py-6 lg:grid-cols-[240px_minmax(0,1fr)]">
+      <div className="mx-auto grid w-full min-w-0 max-w-6xl grid-rows-[minmax(0,1fr)] gap-4 px-2 py-2 sm:px-6 sm:py-3 lg:grid-cols-[240px_minmax(0,1fr)]">
         <div className="hidden min-h-0 lg:block">
           <Sidebar
             sessions={sessions}
@@ -435,13 +432,12 @@ function ChatPageContent() {
           />
         </div>
 
-        <section className="flex h-[calc(100dvh-200px)] min-h-[480px] min-w-0 flex-col rounded-2xl border border-gray-200 bg-white shadow-sm lg:h-[calc(100dvh-148px)]">
+        <section className="flex min-h-0 min-w-0 flex-col rounded-2xl border border-gray-200 bg-white shadow-sm">
           <TopBar
             models={models}
             selectedModel={selectedModel}
             onModelChange={handleModelChange}
             balance={balance}
-            userEmail={user?.email ?? null}
             loadingModels={loadingModels}
             modelError={modelError}
             onRetryModels={loadModels}
@@ -450,8 +446,7 @@ function ChatPageContent() {
             contextLoading={contextLoading}
             contextError={contextError}
             compacting={compacting}
-            canCompact={contextUsage?.canCompact ?? false}
-            hasSession={Boolean(currentSessionId)}
+            canCompact={Boolean(currentSessionId && contextUsage?.canCompact && !sending)}
             onCompact={() => void handleCompactContext()}
           />
 

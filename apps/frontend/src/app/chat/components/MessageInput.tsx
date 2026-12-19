@@ -148,11 +148,11 @@ export default function MessageInput({
   }
 
   return (
-    <div className="shrink-0 rounded-b-2xl border-t border-gray-100 bg-white p-3 sm:p-5">
+    <div className="shrink-0 rounded-b-2xl border-t border-gray-100 bg-white p-2 sm:px-5 sm:py-3">
       <div className="mx-auto max-w-3xl">
         <div className="rounded-2xl border border-gray-300 bg-white p-2 shadow-sm transition focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-100">
           {images.length > 0 && (
-            <div className="px-2 pb-2 pt-1">
+            <div className="max-h-[20dvh] overflow-y-auto px-2 pb-2 pt-1">
               <p className="ui-caption mb-2" role="status">
                 已选 {images.length}/{MAX_IMAGES} 张 · 发送消息时一并上传
               </p>
@@ -183,20 +183,7 @@ export default function MessageInput({
               </div>
             </div>
           )}
-          <textarea
-            ref={textareaRef}
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder={placeholder}
-            aria-label="聊天消息"
-            aria-describedby="chat-input-hint"
-            disabled={disabled}
-            rows={2}
-            className="block min-h-[72px] w-full resize-none rounded-xl border-0 bg-transparent px-3 py-2 text-sm leading-6 text-gray-800 outline-none placeholder:text-gray-500 focus-visible:outline-none disabled:opacity-60"
-            style={{ maxHeight: '200px' }}
-          />
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-end gap-1 sm:gap-2">
             <input
               ref={fileInputRef}
               type="file"
@@ -256,16 +243,29 @@ export default function MessageInput({
                 </div>
               )}
             </div>
+            <textarea
+              ref={textareaRef}
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder={placeholder}
+              aria-label="聊天消息"
+              aria-describedby="chat-input-hint"
+              disabled={disabled}
+              rows={1}
+              className="min-h-11 min-w-0 flex-1 resize-none border-0 bg-transparent py-2.5 text-sm leading-6 text-gray-800 outline-none placeholder:text-gray-500 focus-visible:outline-none disabled:opacity-60"
+              style={{ maxHeight: 'min(200px, 25dvh)' }}
+            />
             <button
               type="button"
               onClick={handleSend}
               disabled={
                 disabled || (!text.trim() && images.length === 0) || (images.length > 0 && !allowImages)
               }
-              className="ui-button-primary"
+              className="ui-button-primary px-3"
             >
               <UiIcon name="send" className="h-4 w-4" />
-              {sending ? '发送中…' : '发送'}
+              <span className="sr-only sm:not-sr-only">{sending ? '发送中…' : '发送'}</span>
             </button>
           </div>
         </div>
@@ -285,7 +285,7 @@ export default function MessageInput({
             </button>
           </div>
         )}
-        <p id="chat-input-hint" className="ui-caption mt-2 px-1">
+        <p id="chat-input-hint" className={images.length > 0 && !allowImages ? 'ui-caption mt-1 px-1' : 'sr-only'}>
           {images.length > 0 && !allowImages
             ? '已选图片需要支持图片的模型；请切换模型或移除图片后发送。'
             : uploadReason || '点击 ＋ 添加图片'}
