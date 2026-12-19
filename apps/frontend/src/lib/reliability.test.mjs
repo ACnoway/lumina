@@ -77,7 +77,7 @@ response = { ok: true, body: null };
 await assert.rejects(collect(), /没有返回数据流/);
 
 // Exercise the real history-selection handler with a pending request token.
-const imagePage = fs.readFileSync(fileURLToPath(new URL('../app/image/page.tsx', import.meta.url)), 'utf8');
+const imagePage = fs.readFileSync(fileURLToPath(new URL('../app/image/ImageStudio.tsx', import.meta.url)), 'utf8');
 const pageAst = ts.createSourceFile('page.tsx', imagePage, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let selectHandler;
 function findHandler(node) {

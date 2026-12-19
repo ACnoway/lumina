@@ -35,15 +35,7 @@ const entryCards = [
 export default function Home() {
   return (
     <main className="min-h-screen bg-[#f7f7f5] text-gray-900">
-      <AppHeader
-        title="AI 创作空间"
-        active="home"
-        items={entryCards.map(({ href, title }, index) => ({
-          href,
-          label: title,
-          key: index === 0 ? 'image' : index === 1 ? 'chat' : 'support',
-        }))}
-      />
+      <AppHeader title="AI 创作空间" active="home" />
 
       <div className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-6 sm:py-10">
         <section className="relative grid items-center gap-8 overflow-hidden rounded-3xl border border-gray-200 bg-white p-4 shadow-sm sm:p-8 lg:grid-cols-[1fr_0.95fr] lg:gap-12 lg:p-10">
@@ -67,6 +59,7 @@ export default function Home() {
               >
                 创作一张图片
               </Link>
+              <Link href="/canvas" className="ui-button-secondary">无限画布 ↗</Link>
               <Link
                 href="/chat"
                 className="rounded-xl border border-gray-200 bg-white px-5 py-3 text-sm font-semibold text-gray-700 transition hover:border-blue-300 hover:text-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-200 focus:ring-offset-2"

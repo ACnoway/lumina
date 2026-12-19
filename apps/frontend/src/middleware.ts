@@ -6,7 +6,7 @@ import { findImageExample } from './lib/image-examples';
  * 认证保护中间件
  * 未登录用户访问受保护页面时重定向到 /login
  */
-const PROTECTED_PATHS = ['/chat', '/image', '/history', '/admin', '/profile'];
+const PROTECTED_PATHS = ['/chat', '/image', '/canvas', '/history', '/admin', '/profile'];
 
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -36,7 +36,7 @@ export function middleware(request: NextRequest) {
     let from = pathname;
     if (example) from = `/image?example=${example.id}`;
     else if (pathname === '/image' && task && /^[\w-]{1,64}$/.test(task)) from = `/image?task=${task}`;
-    else if ((pathname === '/image' || pathname === '/history') && project && /^[\w-]{1,64}$/.test(project)) {
+    else if ((pathname === '/image' || pathname === '/history' || pathname === '/canvas') && project && /^[\w-]{1,64}$/.test(project)) {
       from = `${pathname}?project=${project}`;
     }
     loginUrl.searchParams.set('from', from);
@@ -50,6 +50,7 @@ export const config = {
   matcher: [
     '/chat/:path*',
     '/image/:path*',
+    '/canvas/:path*',
     '/history/:path*',
     '/admin/:path*',
     '/profile/:path*',

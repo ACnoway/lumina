@@ -488,7 +488,10 @@ export default function HistoryPage() {
                   >
                     <HistoryArtwork task={task} onPreview={setLightboxImage} />
                     <div className="p-4">
-                      <p className="ui-caption mb-2 truncate">{task.projectId ? projects.find((project) => project.id === task.projectId)?.name ?? '项目作品' : '未分组'}</p>
+                      <div className="ui-caption mb-2 flex items-center justify-between gap-2">
+                        <span className="truncate">{task.projectId ? projects.find((project) => project.id === task.projectId)?.name ?? '项目作品' : '未分组'}</span>
+                        {task.projectId && <Link className="shrink-0 font-medium text-blue-700 hover:underline" href={`/canvas?project=${encodeURIComponent(task.projectId)}`}>打开画布 ↗</Link>}
+                      </div>
                       <Link href={`/image?task=${encodeURIComponent(task.id)}`} className="ui-button-secondary mb-3 w-full">
                         在生图工作台打开 →
                       </Link>

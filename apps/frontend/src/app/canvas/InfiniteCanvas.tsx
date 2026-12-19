@@ -2,7 +2,7 @@
 
 import {
   memo, useCallback, useEffect, useMemo, useRef, useState,
-  type KeyboardEvent, type PointerEvent,
+  type KeyboardEvent, type PointerEvent, type ReactNode,
 } from 'react';
 import {
   arrangeCanvas, canvasKey, canvasNode, fitViewport, MAX_WIDTH, MAX_ZOOM, MIN_WIDTH, MIN_ZOOM,
@@ -16,6 +16,8 @@ type CanvasProps = {
   onChange: (layout: CanvasLayout) => void;
   onOpen: (item: CanvasItem) => void;
   onPreview: (item: CanvasItem) => void;
+  onReference?: (item: CanvasItem) => void;
+  emptyContent?: ReactNode;
   disabled?: boolean;
   openDisabled?: boolean;
 };
@@ -51,7 +53,7 @@ const Artwork = memo(function Artwork({ item, node, selected }: {
     <button type="button" tabIndex={-1} data-artwork={canvasKey(node)} aria-pressed={selected}
       aria-label={`第 ${item.sequence + 1} 张：${item.prompt.slice(0, 80)}`}
       className={`absolute overflow-hidden rounded-lg bg-white shadow-md transition-shadow hover:shadow-xl ${selected ? 'z-10 ring-2 ring-blue-600' : ''}`}
-      style={{ left: node.x, top: node.y, width: node.width, height: nodeHeight(item, node.width), cursor: 'inherit' }}>
+      style={{ left: node.x, top: node.y, width: node.width, height: nodeHeight(item, node.width) }}>
       {/* Each result has a short-lived URL from the authenticated task API. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={item.src} alt="" draggable={false} loading="lazy" decoding="async"
@@ -60,10 +62,10 @@ const Artwork = memo(function Artwork({ item, node, selected }: {
   );
 });
 
-export default function InfiniteCanvas({ items, layout, onChange, onOpen, onPreview, disabled = false, openDisabled = false }: CanvasProps) {
+export default function InfiniteCanvas({ items, layout, onChange, onOpen, onPreview, onReference, emptyContent, disabled = false, openDisabled = false }: CanvasProps) {
   const board = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 800, height: 460 });
-  const [expanded, setExpanded] = useState(false);
+  const [hand, setHand] = useState(false);
   const [selection, setSelection] = useState('');
   const [newKeys, setNewKeys] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -101,14 +103,6 @@ export default function InfiniteCanvas({ items, layout, onChange, onOpen, onPrev
     else if (byKey.size < previous.size) setNewKeys((keys) => keys.filter((key) => byKey.has(key)));
     if (!byKey.has(selection)) setSelection('');
   }, [byKey, selection]);
-
-  useEffect(() => {
-    if (!expanded) return;
-    const oldOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    board.current?.focus({ preventScroll: true });
-    return () => { document.body.style.overflow = oldOverflow; };
-  }, [expanded]);
 
   function update(next: CanvasLayout | null) {
     working.current = next;
@@ -171,7 +165,7 @@ export default function InfiniteCanvas({ items, layout, onChange, onOpen, onPrev
   function begin(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || empty || points.current.size >= 2) return;
     const target = event.target as HTMLElement;
-    const key = target.closest<HTMLElement>('[data-artwork]')?.dataset.artwork;
+    const key = hand ? undefined : target.closest<HTMLElement>('[data-artwork]')?.dataset.artwork;
     if (!points.current.size) setSelection(key ?? '');
     if (disabled) return;
     event.preventDefault();
@@ -258,7 +252,6 @@ export default function InfiniteCanvas({ items, layout, onChange, onOpen, onPrev
 
   function openSelection() {
     if (!selected || openDisabled) return;
-    if (expanded) setExpanded(false);
     onOpen(selected);
   }
 
@@ -274,6 +267,9 @@ export default function InfiniteCanvas({ items, layout, onChange, onOpen, onPrev
       case '+': case '=': zoom(1.2); break;
       case '-': zoom(1 / 1.2); break;
       case '0': apply({ nodes: current.nodes, viewport: null }); break;
+      case '1': apply({ nodes: current.nodes, viewport: { ...view, zoom: 1 } }); break;
+      case 'h': setHand(true); setSelection(''); break;
+      case 'v': setHand(false); break;
       case 'ArrowLeft': case 'ArrowRight': case 'ArrowUp': case 'ArrowDown': {
         const x = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
         const y = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
@@ -290,47 +286,41 @@ export default function InfiniteCanvas({ items, layout, onChange, onOpen, onPrev
   const offsetX = size.width / 2 - view.x * view.zoom;
   const offsetY = size.height / 2 - view.y * view.zoom;
   return (
-    <section data-canvas="true" aria-label="作品画布" role={expanded ? 'dialog' : 'region'} aria-modal={expanded || undefined} onKeyDown={(event) => {
-      if (document.querySelector('[aria-modal="true"]:not([data-canvas])')) return;
-      if (expanded && event.key === 'Tab') {
-        const targets = event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]), [tabindex="0"]');
-        const first = targets[0], last = targets[targets.length - 1];
-        if ((event.shiftKey && event.target === first) || (!event.shiftKey && event.target === last)) {
-          event.preventDefault();
-          (event.shiftKey ? last : first).focus();
-        }
+    <section data-canvas="true" aria-label="作品画布" onKeyDown={(event) => {
+      if (event.key === 'Escape' && !document.querySelector('[aria-modal="true"]')) {
+        setHand(false);
+        setSelection('');
       }
-      if (event.key === 'Escape') {
-        if (expanded) setExpanded(false);
-        else setSelection('');
-      }
-    }} className={`flex min-w-0 flex-col overflow-hidden bg-white ${expanded ? 'fixed inset-0 z-40 h-[100dvh]' : 'rounded-2xl border border-slate-200'}`}>
-      <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-200 px-1.5 py-1 sm:px-3">
-        <div className="flex items-center" role="group" aria-label="视图控制">
+    }} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="relative z-10 mx-auto my-2 flex max-w-[calc(100%-16px)] shrink-0 items-center gap-1 overflow-x-auto rounded-2xl border border-white bg-white/95 px-1.5 py-1 shadow-[0_2px_12px_#1e293b12]">
+        <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="画布工具">
+          <button type="button" className={`${tool} aria-pressed:bg-blue-50 aria-pressed:text-blue-700`} aria-pressed={!hand} title="选择和移动图片 (V)" aria-label="选择工具" onClick={() => setHand(false)}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"><path d="M4 3l16 10-7 1-3 7z"/></svg>
+          </button>
+          <button type="button" className={`${tool} aria-pressed:bg-blue-50 aria-pressed:text-blue-700`} aria-pressed={hand} title="拖动整个画布 (H)" aria-label="抓手工具" onClick={() => { setHand(true); setSelection(''); }}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M7 12V5a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7c0 5-2 8-7 8-3 0-5-2-7-5l-3-5c-1-2 1-3 2-2l3 3"/></svg>
+          </button>
+        </div>
+        <span className="h-5 w-px shrink-0 bg-slate-200" />
+        <div className="flex shrink-0 items-center" role="group" aria-label="视图控制">
           <button type="button" className={tool} aria-label="缩小画布" disabled={locked || view.zoom <= MIN_ZOOM} onClick={() => zoom(1 / 1.2)}>−</button>
-          <span className="w-12 text-center text-xs font-semibold tabular-nums text-slate-600">{Math.round(view.zoom * 100)}%</span>
+          <button type="button" disabled={locked} className="h-10 w-12 text-center text-xs font-semibold tabular-nums text-slate-600 hover:text-blue-700" onClick={() => apply({ nodes: current.nodes, viewport: { ...view, zoom: 1 } })} title="原始比例 1:1 (1)" aria-label="恢复 100%">{Math.round(view.zoom * 100)}%</button>
           <button type="button" className={tool} aria-label="放大画布" disabled={locked || view.zoom >= MAX_ZOOM} onClick={() => zoom(1.2)}>＋</button>
           <button type="button" className={tool} disabled={locked} onClick={() => apply({ nodes: current.nodes, viewport: null })} title="适应全部作品 (0)">适应</button>
           <button type="button" className={tool} disabled={locked} onClick={() => {
             if (window.confirm('重新排列全部作品并重置图片尺寸？手动调整的位置和大小将被替换。')) apply(arrangeCanvas(items));
           }}>整理</button>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           {newKeys.length > 0 && <button type="button" disabled={locked} className="ui-badge min-h-9 cursor-pointer disabled:opacity-50" onClick={() => {
             locate(newKeys); setNewKeys([]);
           }}>定位新增 {newKeys.length} 张</button>}
-          <button type="button" className={tool} aria-expanded={expanded} title={expanded ? '收起画布 (Esc)' : '展开画布'} onClick={() => { finish(); setExpanded(!expanded); }}>
-            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-              <path d={expanded ? 'M2 7h5V2M13 2v5h5M18 13h-5v5M7 18v-5H2' : 'M2 7V2h5M13 2h5v5M18 13v5h-5M7 18H2v-5'} />
-            </svg>
-            {expanded ? '收起' : '展开'}
-          </button>
         </div>
       </div>
       <div ref={board} tabIndex={0} role="region" aria-label="无限画布。方括号切换作品，方向键移动，空格预览，回车查看详情，加减号缩放，0 适应全部。"
-        className={`relative isolate min-h-0 select-none overflow-hidden bg-slate-50 focus-visible:outline-offset-[-3px] ${expanded ? 'flex-1' : 'h-[clamp(300px,52dvh,620px)]'} ${locked ? '' : dragging ? 'touch-none cursor-grabbing' : 'touch-none cursor-grab'}`}
+        className={`relative isolate min-h-0 flex-1 select-none overflow-hidden focus-visible:outline-offset-[-3px] ${locked ? '' : dragging ? 'touch-none cursor-grabbing' : hand ? 'touch-none cursor-grab' : 'touch-none cursor-default [&_button]:cursor-move'}`}
         style={{
-          backgroundImage: 'radial-gradient(circle, #cbd5e1 1px, transparent 1.3px)',
+          backgroundImage: 'radial-gradient(circle, #cbd5e1 1px, transparent 1.25px)',
           backgroundSize: `${spacing}px ${spacing}px`,
           backgroundPosition: `${offsetX % spacing}px ${offsetY % spacing}px`,
         }}
@@ -345,10 +335,8 @@ export default function InfiniteCanvas({ items, layout, onChange, onOpen, onPrev
         }}
         onDoubleClick={() => { if (selected) onPreview(selected); }}>
         {empty ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-6 text-center">
-            <span className="mb-2 grid h-14 w-14 place-items-center rounded-2xl border border-blue-100 bg-white text-2xl text-blue-600 shadow-sm" aria-hidden="true">✦</span>
-            <p className="font-medium text-slate-700">画布还是空的</p>
-            <p className="ui-caption">生成成功后，图片会自动排列在这里。</p>
+          <div className="absolute inset-0 grid place-items-center overflow-auto p-4 text-center">
+            {emptyContent}
           </div>
         ) : (
           <div className="absolute left-0 top-0 origin-top-left" style={{ transform: `translate(${offsetX}px, ${offsetY}px) scale(${view.zoom})` }}>
@@ -368,27 +356,28 @@ export default function InfiniteCanvas({ items, layout, onChange, onOpen, onPrev
           </div>
         )}
       </div>
-      <div className="flex min-h-14 flex-wrap items-center justify-between gap-1 border-t border-slate-200 px-2 py-1.5 sm:px-3">
-        <div className="flex min-w-0 items-center gap-1">
+      {!empty && <div className="mx-auto flex max-w-full shrink-0 items-center gap-1 overflow-x-auto rounded-xl bg-white/90 px-2 text-xs shadow-sm">
+        <div className="flex shrink-0 items-center gap-1">
           <button type="button" className={tool} disabled={empty} aria-label="上一张作品" onClick={() => cycle(-1)}>‹</button>
           <span className="text-xs tabular-nums text-slate-600" aria-live="polite">{selectedNode ? `${current.nodes.indexOf(selectedNode) + 1} / ${current.nodes.length}` : `${current.nodes.length} 张`}</span>
           <button type="button" className={tool} disabled={empty} aria-label="下一张作品" onClick={() => cycle(1)}>›</button>
         </div>
         {selected && selectedNode ? (
           <>
-            <div className="flex items-center gap-1">
+            <div className="hidden shrink-0 items-center gap-1 sm:flex">
               <button type="button" className={tool} aria-label="缩小选中作品" disabled={locked || selectedNode.width <= MIN_WIDTH} onClick={() => editSelection({ width: selectedNode.width / 1.15 })}>−</button>
               <span className="text-xs tabular-nums text-slate-500">宽 {Math.round(selectedNode.width)}</span>
               <button type="button" className={tool} aria-label="放大选中作品" disabled={locked || selectedNode.width >= MAX_WIDTH} onClick={() => editSelection({ width: selectedNode.width * 1.15 })}>＋</button>
             </div>
             <p className="hidden min-w-0 max-w-xs flex-1 truncate px-2 text-xs text-slate-500 md:block">{selected.prompt}</p>
-            <div className="flex items-center gap-1.5 max-sm:w-full">
-              <button type="button" className="ui-button-secondary flex-1" onClick={() => onPreview(selected)}>预览</button>
-              <button type="button" className="ui-button-primary flex-1" disabled={openDisabled} onClick={openSelection}>查看详情</button>
+            <div className="flex shrink-0 items-center gap-1">
+              <button type="button" className={tool} onClick={() => onPreview(selected)}>预览</button>
+              <button type="button" className={tool} disabled={openDisabled} onClick={openSelection}>详情</button>
+              <button type="button" className={`${tool} bg-blue-50 text-blue-700`} disabled={openDisabled || !onReference} title={onReference ? '用作参考图' : '请选择支持参考图的模型'} onClick={() => onReference?.(selected)}>用作参考</button>
             </div>
           </>
-        ) : <p className="ui-caption px-2">{disabled ? '当前只读' : '拖动空白处平移 · 滚轮或双指缩放 · 点选图片编辑'}</p>}
-      </div>
+        ) : <p className="ui-caption truncate px-2">{disabled ? '当前只读' : hand ? '抓手模式 · 拖动画布' : '拖动空白处平移 · 滚轮或双指缩放 · 点选图片编辑'}</p>}
+      </div>}
     </section>
   );
 }

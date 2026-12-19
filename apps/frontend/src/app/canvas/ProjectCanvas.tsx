@@ -1,13 +1,13 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ImageProjectArtworksDto } from '@lumina/shared';
 import { imageApi } from '@/lib/image-api';
 import type { CanvasItem, CanvasLayout } from '@/lib/canvas-geometry';
 import { layoutQueue, type LayoutSaveState } from '@/lib/layout-queue';
 import InfiniteCanvas from './InfiniteCanvas';
 
-export default function ProjectCanvas({ id, refresh, busy, mutating, onDirty, onOpen, onPreview }: {
+export default function ProjectCanvas({ id, refresh, busy, mutating, onDirty, onOpen, onPreview, onReference, emptyContent }: {
   id: string;
   refresh: number;
   busy: boolean;
@@ -15,6 +15,8 @@ export default function ProjectCanvas({ id, refresh, busy, mutating, onDirty, on
   onDirty: (dirty: boolean) => void;
   onOpen: (item: CanvasItem) => void;
   onPreview: (item: CanvasItem) => void;
+  onReference?: (item: CanvasItem) => void;
+  emptyContent: ReactNode;
 }) {
   const [layout, setLayout] = useState<CanvasLayout | null>(null);
   const [gallery, setGallery] = useState<ImageProjectArtworksDto | null>(null);
@@ -85,9 +87,8 @@ export default function ProjectCanvas({ id, refresh, busy, mutating, onDirty, on
 
   const failed = saveState === 'conflict' || saveState === 'error';
   return (
-    <div className="border-t border-gray-100">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-xs text-gray-500">
-        <h2 className="text-sm font-semibold text-gray-800">无限画布</h2>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center gap-2 px-3 pt-1 text-xs text-slate-500 sm:px-5">
         {gallery && <span>{gallery.truncated ? '最近 ' : ''}{gallery.items.length} 张作品</span>}
         <span className="ml-auto" role="status">{!failed && layout && (saveState === 'saving' ? '保存中…' : '布局已同步')}</span>
         <button type="button" className="py-2 font-medium text-blue-700" onClick={() => setRetryImages((n) => n + 1)}>刷新作品</button>
@@ -108,9 +109,9 @@ export default function ProjectCanvas({ id, refresh, busy, mutating, onDirty, on
           }}>重试</button>
         </div>
       ) : !layout || !gallery ? (
-        <div className="flex h-40 items-center justify-center bg-gray-50 text-sm text-gray-500">正在载入画布…</div>
+        <div className="grid flex-1 place-items-center text-sm text-gray-500">正在载入画布…</div>
       ) : (
-        <InfiniteCanvas items={gallery.items} layout={layout} disabled={mutating || failed} openDisabled={busy}
+        <InfiniteCanvas items={gallery.items} layout={layout} disabled={mutating || failed} openDisabled={busy} onReference={onReference} emptyContent={emptyContent}
           onChange={(next) => {
             setLayout(next);
             void writer.current?.change(next);

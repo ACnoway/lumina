@@ -33,6 +33,7 @@ function runNavigation(search) {
 
 assert.equal(runNavigation('?from=%2Fimage%3Fmode%3Dcreate'), '/image?mode=create');
 assert.equal(runNavigation('?from=%2Fimage%3Fproject%3Dalpha'), '/image?project=alpha');
+assert.equal(runNavigation('?from=%2Fcanvas%3Fproject%3Dalpha'), '/canvas?project=alpha');
 assert.equal(runNavigation('?from=%2Fhistory%3Fproject%3Dunfiled'), '/history?project=unfiled');
 assert.equal(runNavigation(''), '/');
 assert.equal(runNavigation('?from=%2F%2Fevil.example%2Flogin'), '/');
