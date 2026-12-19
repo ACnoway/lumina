@@ -170,6 +170,40 @@ function createService() {
   return { service, prisma, wallet, providers, minio, queue, adapter, settings, imageRecords };
 }
 
+describe('ImageService result references', () => {
+  it('only reads the requested successful result, with a bounded download and detected type', async () => {
+    const { service, prisma, minio } = createService();
+    prisma.imageGeneration.findUnique.mockResolvedValue({
+      ...queuedTask, status: 'SUCCESS', imageKey: 'first.png',
+      images: [
+        { sequence: 0, status: 'FAILED', imageKey: 'failed.png' },
+        { sequence: 1, status: 'SUCCESS', imageKey: 'first.png' },
+        { sequence: 2, status: 'SUCCESS', imageKey: 'second.png' },
+      ],
+    });
+    await expect(service.getResultReference('other', 'task-1', 2)).rejects.toThrow('作品不存在');
+    for (const sequence of [0, 3, -1]) {
+      await expect(service.getResultReference('user-1', 'task-1', sequence)).rejects.toThrow('不可用');
+    }
+    expect(minio.download).not.toHaveBeenCalled();
+    minio.download.mockResolvedValue(Buffer.from('ffd8ff', 'hex'));
+    expect((await service.getResultReference('user-1', 'task-1', 2)).type).toBe('image/jpeg');
+    expect(minio.download).toHaveBeenCalledWith('second.png', 5 * 1024 * 1024);
+  });
+
+  it('supports stored legacy images but never reads a URL or an unknown format', async () => {
+    const { service, prisma, minio } = createService();
+    const legacy = { ...queuedTask, status: 'SUCCESS', imageUrl: 'https://example.test/legacy' };
+    prisma.imageGeneration.findUnique.mockResolvedValue(legacy);
+    await expect(service.getResultReference('user-1', 'task-1', 0)).rejects.toThrow('不可用');
+    expect(minio.download).not.toHaveBeenCalled();
+    prisma.imageGeneration.findUnique.mockResolvedValue({ ...legacy, imageKey: 'legacy.png' });
+    await expect(service.getResultReference('user-1', 'task-1', 0)).resolves.toEqual({ buffer: referenceBuffer, type: 'image/png' });
+    minio.download.mockResolvedValue(Buffer.from('not an image'));
+    await expect(service.getResultReference('user-1', 'task-1', 0)).rejects.toThrow('JPEG');
+  });
+});
+
 describe('ImageService durable queue integration', () => {
   it('cleans terminal or deleted processing entries without touching live tasks', async () => {
     const { service, prisma, queue } = createService();

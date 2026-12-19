@@ -81,6 +81,16 @@ describe('ObjectStorageService', () => {
     listObjectsV2.mockImplementation(() => Readable.from([]));
   });
 
+  it('limits reference downloads across chunks without truncating valid images', async () => {
+    const { service, prisma } = createService();
+    await service.saveConfig(input);
+    const config = prisma.systemConfig.upsert.mock.calls[0][0].create;
+    prisma.systemConfig.findUnique.mockResolvedValue({ ...config, updatedAt: new Date() });
+    getObject.mockImplementation(() => Readable.from([Buffer.from('abc'), Buffer.from('def')]));
+    await expect(service.download('image', 6)).resolves.toEqual(Buffer.from('abcdef'));
+    await expect(service.download('image', 5)).rejects.toThrow(BadRequestException);
+  });
+
   it('migrates stored reference images when changing the bucket', async () => {
     const { service, prisma } = createService();
     await service.saveConfig(input);

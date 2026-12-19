@@ -10,6 +10,9 @@ import {
   UseInterceptors,
   UploadedFile,
   Headers,
+  Header,
+  ParseIntPipe,
+  StreamableFile,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -111,6 +114,19 @@ export class ImageController {
   ) {
     this.logger.log(`查询生图任务: userId=${user.id}, taskId=${id}`);
     return this.imageService.getTask(user.id, id);
+  }
+
+  @Get('tasks/:id/images/:sequence/reference')
+  @ApiOperation({ summary: '读取自己的生成结果作为参考图（序号从 0 开始）' })
+  @Header('Cache-Control', 'private, no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async getResultReference(
+    @CurrentUser() user: User,
+    @Param('id') id: string,
+    @Param('sequence', ParseIntPipe) sequence: number,
+  ) {
+    const { buffer, type } = await this.imageService.getResultReference(user.id, id, sequence);
+    return new StreamableFile(buffer, { type, length: buffer.length, disposition: 'attachment' });
   }
 
   @Get('history')

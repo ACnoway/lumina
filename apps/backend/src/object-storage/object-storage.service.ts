@@ -227,10 +227,10 @@ export class ObjectStorageService implements OnModuleInit {
     return clients.publicClient.presignedGetObject(config.bucket, objectName, expiry);
   }
 
-  async download(objectName: string): Promise<Buffer> {
+  async download(objectName: string, maxBytes?: number): Promise<Buffer> {
     const { config, clients } = await this.currentStorage();
     const stream = await clients.client.getObject(config.bucket, objectName);
-    return this.readStream(stream);
+    return this.readStream(stream, maxBytes);
   }
 
   async delete(objectName: string): Promise<void> {
@@ -460,10 +460,16 @@ export class ObjectStorageService implements OnModuleInit {
     return value.statusCode === 404 || ['NoSuchKey', 'NoSuchObject', 'NotFound'].includes(value.code || '');
   }
 
-  private async readStream(stream: NodeJS.ReadableStream): Promise<Buffer> {
+  private async readStream(stream: NodeJS.ReadableStream, maxBytes?: number): Promise<Buffer> {
     const chunks: Buffer[] = [];
+    let size = 0;
     for await (const chunk of stream as AsyncIterable<Buffer | string>) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += bytes.length;
+      if (maxBytes !== undefined && size > maxBytes) {
+        throw new BadRequestException(`图片超过 ${maxBytes / 1024 / 1024} MiB，请压缩后上传`);
+      }
+      chunks.push(bytes);
     }
     return Buffer.concat(chunks);
   }

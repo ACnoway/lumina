@@ -19,7 +19,7 @@ import axios from 'axios';
 import { ImageQueueService } from './image-queue.service';
 import { SettingsService } from '../settings/settings.service';
 import { createHash, randomUUID } from 'crypto';
-import { UploadedChatImage, validateChatImages } from '../chat/chat-image';
+import { detectImageType, MAX_CHAT_IMAGE_SIZE_BYTES, UploadedChatImage, validateChatImages } from '../chat/chat-image';
 import { estimateTextTokens } from '../chat/chat-context';
 import { MAX_PAID_UPSTREAM_DURATION_MS } from '../wallet/billing-constants';
 import { ConfigService } from '@nestjs/config';
@@ -1288,6 +1288,30 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   // ==================== 查询 ====================
+
+  async getResultReference(userId: string, taskId: string, sequence: number) {
+    const task = await this.prisma.imageGeneration.findUnique({
+      where: { id: taskId },
+      select: {
+        userId: true, status: true, imageKey: true,
+        images: { select: { sequence: true, status: true, imageKey: true } },
+      },
+    });
+    if (!task || task.userId !== userId) throw new NotFoundException('作品不存在');
+
+    // Only old single-image tasks lack rows. The parent key of a newer task
+    // is the first successful result, not necessarily sequence zero.
+    const result = task.images.length
+      ? task.images.find((image) => image.sequence === sequence)
+      : sequence === 0 ? task : null;
+    if (result?.status !== 'SUCCESS' || !result.imageKey) {
+      throw new NotFoundException('此作品不可用作参考图，请保存后手动上传');
+    }
+    const buffer = await this.objectStorageService.download(result.imageKey, MAX_CHAT_IMAGE_SIZE_BYTES);
+    const type = detectImageType(buffer);
+    if (!type) throw new BadRequestException('此作品不是 JPEG、PNG 或 WebP 图片');
+    return { buffer, type };
+  }
 
   /**
    * 查询任务状态
