@@ -31,6 +31,7 @@ model User {
   
   // 生图记录
   imageGenerations ImageGeneration[]
+  imageProjects ImageProject[]
 
   // 支付订单
   paymentOrders PaymentOrder[]
@@ -214,10 +215,27 @@ enum MessageRole {
 }
 
 // ==================== 生图记录 ====================
+model ImageProject {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String   @db.VarChar(60)
+  revision    Int      @default(0)
+  layout      Json     @default("{\"nodes\":[],\"viewport\":null}")
+  tasks       ImageGeneration[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([userId, createdAt])
+  @@map("image_projects")
+}
+
 model ImageGeneration {
   id     String @id @default(cuid())
   userId String
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projectId String?
+  project ImageProject? @relation(fields: [projectId], references: [id], onDelete: SetNull)
   requestKey String? @db.VarChar(128)
   requestHash String? @db.VarChar(64)
   
@@ -257,6 +275,7 @@ model ImageGeneration {
   
   @@index([userId])
   @@unique([userId, requestKey])
+  @@index([projectId, userId, createdAt, id])
   @@index([status])
   @@index([createdAt])
   @@map("image_generations")

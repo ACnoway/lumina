@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ImageService } from './image.service';
 import { ImageController } from './image.controller';
+import { ImageProjectService } from './image-project.service';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { ObjectStorageModule } from '../../object-storage/object-storage.module';
 import { WalletModule } from '../wallet/wallet.module';
@@ -21,7 +22,7 @@ import { SettingsModule } from '../settings/settings.module';
     SettingsModule,
   ],
   controllers: [ImageController],
-  providers: [ImageService, ImageQueueService],
+  providers: [ImageService, ImageQueueService, ImageProjectService],
   exports: [ImageService],
 })
 export class ImageModule {}

@@ -40,6 +40,7 @@ const promptOptimizerModel = {
 const queuedTask = {
   id: 'task-1',
   userId: 'user-1',
+  projectId: null,
   prompt: 'a blue house',
   originalPrompt: null,
   negativePrompt: null,

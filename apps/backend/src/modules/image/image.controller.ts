@@ -2,6 +2,9 @@ import {
   Controller,
   Get,
   Post,
+  Put,
+  Patch,
+  Delete,
   Body,
   Param,
   Query,
@@ -24,6 +27,8 @@ import {
   ApiHeader,
 } from '@nestjs/swagger';
 import { ImageService } from './image.service';
+import { ImageProjectService } from './image-project.service';
+import { AssignImageProjectDto, ImageProjectLayoutDto, ImageProjectNameDto } from './dto/image-project.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { User } from '@prisma/client';
@@ -42,7 +47,50 @@ import {
 export class ImageController {
   private readonly logger = new Logger(ImageController.name);
 
-  constructor(private readonly imageService: ImageService) {}
+  constructor(
+    private readonly imageService: ImageService,
+    private readonly projects: ImageProjectService,
+  ) {}
+
+  @Get('projects')
+  listProjects(@CurrentUser() user: User) {
+    return this.projects.list(user.id);
+  }
+
+  @Post('projects')
+  createProject(@CurrentUser() user: User, @Body() dto: ImageProjectNameDto) {
+    return this.projects.create(user.id, dto.name);
+  }
+
+  @Patch('projects/:id')
+  renameProject(@CurrentUser() user: User, @Param('id') id: string, @Body() dto: ImageProjectNameDto) {
+    return this.projects.rename(user.id, id, dto.name);
+  }
+
+  @Delete('projects/:id')
+  deleteProject(@CurrentUser() user: User, @Param('id') id: string) {
+    return this.projects.remove(user.id, id);
+  }
+
+  @Get('projects/:id/artworks')
+  listArtworks(@CurrentUser() user: User, @Param('id') id: string) {
+    return this.projects.artworks(user.id, id);
+  }
+
+  @Get('projects/:id/layout')
+  getLayout(@CurrentUser() user: User, @Param('id') id: string) {
+    return this.projects.getLayout(user.id, id);
+  }
+
+  @Put('projects/:id/layout')
+  saveLayout(@CurrentUser() user: User, @Param('id') id: string, @Body() dto: ImageProjectLayoutDto) {
+    return this.projects.saveLayout(user.id, id, dto);
+  }
+
+  @Patch('tasks/:id/project')
+  assignProject(@CurrentUser() user: User, @Param('id') id: string, @Body() dto: AssignImageProjectDto) {
+    return this.projects.assign(user.id, id, dto.projectId);
+  }
 
   // ==================== 提示词优化 ====================
 
@@ -71,6 +119,7 @@ export class ImageController {
         originalPrompt: { type: 'string' },
         negativePrompt: { type: 'string' },
         model: { type: 'string' },
+        projectId: { type: 'string', description: '可选，当前用户的生图项目 ID' },
         aspectRatio: { type: 'string', enum: ['1:1', '9:16', '16:9', '4:3', '3:4'] },
         imageCount: { type: 'integer', minimum: 1, maximum: 4 },
         referenceImage: { type: 'string', format: 'binary', description: '可选，单张 JPEG/PNG/WebP，最大 5 MiB' },
@@ -81,11 +130,11 @@ export class ImageController {
     limits: {
       fileSize: MAX_CHAT_IMAGE_SIZE_BYTES + 1,
       files: 1,
-      fields: 6,
+      fields: 7,
       fieldSize: 64 * 1024,
       // Busboy emits partsLimit on reaching the boundary, so leave one slot
-      // beyond the six fields and one file; fields/files still enforce both caps.
-      parts: 8,
+      // beyond the seven fields and one file; fields/files still enforce both caps.
+      parts: 9,
     },
   }))
   async createTask(
@@ -133,6 +182,7 @@ export class ImageController {
   @ApiOperation({ summary: '生图历史记录' })
   @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
   @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
+  @ApiQuery({ name: 'projectId', required: false, type: String, description: '项目 ID 或 unfiled' })
   async getHistory(
     @CurrentUser() user: User,
     @Query() query: GetImageHistoryQueryDto,
@@ -142,6 +192,7 @@ export class ImageController {
       user.id,
       query.page || 1,
       query.limit || 20,
+      query.projectId,
     );
   }
 }

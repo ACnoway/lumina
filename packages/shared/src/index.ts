@@ -431,6 +431,7 @@ export interface OptimizePromptResponse {
 }
 
 export interface CreateImageTaskDto {
+  projectId?: string;
   prompt: string;
   originalPrompt?: string;
   negativePrompt?: string;
@@ -454,6 +455,7 @@ export interface ImageTaskImageDto {
 
 export interface ImageTaskDto {
   id: string;
+  projectId?: string | null;
   prompt: string;
   originalPrompt: string | null;
   negativePrompt: string | null;
@@ -473,6 +475,31 @@ export interface ImageHistoryResponse {
   total: number;
   page: number;
   limit: number;
+}
+
+export interface ImageProjectDto {
+  id: string;
+  name: string;
+  revision: number;
+  taskCount: number;
+}
+
+export interface ImageProjectLayoutDto {
+  revision: number;
+  nodes: Array<{ taskId: string; sequence: number; x: number; y: number; width: number }>;
+  viewport: { x: number; y: number; zoom: number } | null;
+}
+
+export interface ImageProjectArtworksDto {
+  items: Array<{
+    taskId: string;
+    sequence: number;
+    src: string;
+    prompt: string;
+    width: number | null;
+    height: number | null;
+  }>;
+  truncated: boolean;
 }
 
 // ==================== 管理端 DTO ====================

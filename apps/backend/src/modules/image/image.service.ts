@@ -17,6 +17,7 @@ import { ObjectStorageService } from '../../object-storage/object-storage.servic
 import { Prisma } from '@prisma/client';
 import axios from 'axios';
 import { ImageQueueService } from './image-queue.service';
+import { requireImageProject } from './image-project.service';
 import { SettingsService } from '../settings/settings.service';
 import { createHash, randomUUID } from 'crypto';
 import { detectImageType, MAX_CHAT_IMAGE_SIZE_BYTES, UploadedChatImage, validateChatImages } from '../chat/chat-image';
@@ -69,6 +70,7 @@ interface ImageTaskParameters {
 }
 
 interface ImageTaskInput {
+  projectId?: string;
   prompt: string;
   originalPrompt?: string;
   negativePrompt?: string;
@@ -96,6 +98,8 @@ function imageRequestHash(data: ImageTaskInput, referenceImage?: UploadedChatIma
     imageCount: data.imageCount ?? 1,
     referenceMimeType: referenceImage?.mimetype || null,
     referenceHash,
+    // JSON omits undefined, keeping pre-project request hashes byte-for-byte compatible.
+    projectId: data.projectId ?? undefined,
   })).digest('hex');
 }
 
@@ -324,6 +328,7 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
     requestKey?: string,
     requestHash?: string,
   ) {
+    if (data.projectId != null) await requireImageProject(this.prisma, userId, data.projectId);
     // 验证模型存在且是生图类型
     const platformModel = await this.providersService.getPlatformModelByName(data.model);
 
@@ -374,6 +379,7 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
         (tx) => tx.imageGeneration.create({
           data: {
             userId,
+            projectId: data.projectId ?? null,
             requestKey,
             requestHash,
             prompt: data.prompt,
@@ -404,6 +410,10 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
         await this.objectStorageService.delete(referenceImageKey).catch((cleanupError: unknown) => {
           this.logger.warn(`清理参考图失败: ${this.describeError(cleanupError)}`);
         });
+      }
+      // The project can disappear between the ownership check and the FK check.
+      if (data.projectId && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
+        throw new NotFoundException('生图项目不存在');
       }
       throw error;
     }
@@ -1343,13 +1353,19 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
   /**
    * 获取生图历史（分页）
    */
-  async getHistory(userId: string, page: number = 1, limit: number = 20) {
+  async getHistory(userId: string, page: number = 1, limit: number = 20, projectId?: string) {
     const where: Prisma.ImageGenerationWhereInput = { userId };
+    if (projectId === 'unfiled') {
+      where.projectId = null;
+    } else if (projectId !== undefined) {
+      await requireImageProject(this.prisma, userId, projectId);
+      where.projectId = projectId;
+    }
 
     const [items, total] = await Promise.all([
       this.prisma.imageGeneration.findMany({
         where,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip: (page - 1) * limit,
         take: limit,
         include: {
@@ -1447,6 +1463,7 @@ export class ImageService implements OnApplicationBootstrap, OnModuleDestroy {
 
     return {
       ...publicTask,
+      projectId: task.projectId ?? null,
       modelDisplayName: modelDisplayName || '已下线模型',
       referenceImage: task.referenceImageKey ? {
         url: await this.objectStorageService.getPresignedUrl(task.referenceImageKey),

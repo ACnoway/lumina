@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, IsOptional, IsInt, Min, IsIn, MaxLength, Max } from 'class-validator';
+import { IsString, IsOptional, IsInt, Min, IsIn, MaxLength, Max, Matches } from 'class-validator';
 import { Type } from 'class-transformer';
 
 // ==================== 提示词优化 DTO ====================
@@ -14,6 +14,11 @@ export class OptimizePromptDto {
 // ==================== 生图任务 DTO ====================
 
 export class CreateImageTaskDto {
+  @ApiProperty({ description: '生图项目 ID，省略时不归档', required: false })
+  @IsOptional()
+  @Matches(/^[a-zA-Z0-9_-]{1,64}$/)
+  projectId?: string;
+
   @ApiProperty({
     description: '最终提示词（可能经过优化和编辑）',
     example: '一只可爱的白色猫娘...',
@@ -58,6 +63,11 @@ export class CreateImageTaskDto {
 // ==================== 分页查询 DTO ====================
 
 export class GetImageHistoryQueryDto {
+  @ApiProperty({ description: '项目 ID，unfiled 表示未分组，省略查询全部', required: false })
+  @IsOptional()
+  @Matches(/^[a-zA-Z0-9_-]{1,64}$/)
+  projectId?: string;
+
   @ApiProperty({ description: '页码', default: 1, required: false })
   @IsOptional()
   @Type(() => Number)
